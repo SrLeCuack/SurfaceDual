@@ -98,8 +98,12 @@ if ($imgNueva -and $imgNueva -ne (Get-Content $reciboImg -ErrorAction SilentlyCo
       if ((Get-VHD -Path $r).Attached) { throw (T "No se pudo desmontar ${r}: reinicie Windows y repita Actualizar.cmd. Sus datos no se tocaron." "Could not unmount ${r}: restart Windows and run Actualizar.cmd again. Your data was not touched.") }
     }
     # preparar.sh deja los discos anteriores como *.vhdx.anterior: se borran cuando Android arranca (paso 3/4).
-    & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh" | Out-Null
-    $fallo = $LASTEXITCODE; Soltar-Wsl   # que suelte su memoria antes de encender Android (comun.ps1)
+    $soc = [regex]::Match((Get-CimInstance Win32_Processor | Select-Object -First 1).Name, 'X[0-9][A-Z0-9-]*[0-9]').Value   # chip leído en Windows (28/11, issue #9)
+    $salida = & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 SOC_WINDOWS=$soc bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh"
+    $fallo = $LASTEXITCODE   # antes de cualquier otro comando
+    $salida | Where-Object { $_ -match '^(aviso|ERROR)' } | ForEach-Object { Write-Host $_ }
+    if ($fallo) { $salida | Select-Object -Last 15 | ForEach-Object { Write-Host $_ } }   # el motivo real ("no cabe"...) no siempre empieza por ERROR
+    Soltar-Wsl   # que suelte su memoria antes de encender Android (comun.ps1)
     if ($fallo) { throw (T "No se pudo rearmar Android (código $fallo). Sus datos no se tocaron: repita Actualizar.cmd." "Android could not be rebuilt (code $fallo). Your data was not touched: run Actualizar.cmd again.") }
     foreach ($r in (Get-VMHardDiskDrive -VMName $VM).Path) {   # disco nuevo: sin esto Start-VM da "Acceso denegado" (como iniciar.ps1)
       icacls $r /grant "NT VIRTUAL MACHINE\$((Get-VM -Name $VM).Id.Guid):(R,W)" | Out-Null

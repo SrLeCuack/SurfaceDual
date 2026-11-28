@@ -33,6 +33,8 @@ printf '%s\n' "dlopen sd_dlopen" "fopen sd_fopen" "open sd_open" "access sd_acce
 for n in libdxcore.so libd3d12.so libd3d12core.so libqcdx12arm64wslum.so qcgpuarm64compilercore.so; do
   patchelf --rename-dynamic-symbols /tmp/sd_simbolos.txt $G/$n
 done
+# Falla aquí, con un mensaje claro, si el controlador pide funciones de glibc que el shim no tiene (issue #11).
+bash "$RA/fase1/comprobar_simbolos.sh" $G "$RA/bionic"
 cp $M/src/egl/libEGL.so $G/libEGL_mesa.so; cp $M/src/mapi/es2api/libGLESv2.so $G/libGLESv2_mesa.so
 cp $M/src/gallium/targets/dri/libgallium_dri.so $G/
 # libd3d12/libd3d12core traen RUNPATH "$$$$ORIGIN:$ORIGIN" (el enlazador de Bionic avisa en cada carga); sobran.

@@ -111,10 +111,16 @@ setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/permiss
 # No anunciar lo que no respaldamos (18/11): KeyMint es por software (no hay almacén de claves por hardware) y no hay
 # arranque verificado (veritymode disabled, estado orange). Declarar de menos es honesto. Revertir: borrar estas 3 líneas.
 rm -f $V/etc/permissions/android.hardware.hardware_keystore_V4.xml
+# Vulkan (28/11, issue #8): el único ICD es vulkan.ranchu.so del emulador y ro.hardware.vulkan=0; no hay driver, no se anuncia.
+rm -f $V/etc/permissions/android.hardware.vulkan.level.xml $V/etc/permissions/android.hardware.vulkan.version.xml $V/etc/permissions/android.hardware.vulkan.compute.xml $V/etc/permissions/android.software.vulkan.deqp.level.xml
 printf '<?xml version="1.0" encoding="utf-8"?>
 <permissions>
     <unavailable-feature name="android.hardware.hardware_keystore" />
     <unavailable-feature name="android.software.verified_boot" />
+    <unavailable-feature name="android.hardware.vulkan.level" />
+    <unavailable-feature name="android.hardware.vulkan.version" />
+    <unavailable-feature name="android.hardware.vulkan.compute" />
+    <unavailable-feature name="android.software.vulkan.deqp.level" />
 </permissions>
 ' > $V/etc/permissions/surfacedual_honesto.xml
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/permissions/surfacedual_honesto.xml
@@ -148,7 +154,9 @@ setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/hw
 # Chip real de esta Surface, leído de Windows (X1E80100, X1P64100...): el vendor del emulador decía AOSP/ranchu. Sin lectura
 # válida se deja como estaba (nada inventado). cat conserva la etiqueta SELinux de build.prop.
 # Modelos: X1E80100, X1P64100, X1-26-100, X2... (Gemini). Desde /mnt/c y con tiempo límite: el interop de WSL es lento a veces.
-SOC=$(cd /mnt/c && timeout 30 powershell.exe -NoProfile -Command '(Get-CimInstance Win32_Processor).Name' 2>/dev/null | grep -oE 'X[0-9][A-Z0-9-]*[0-9]' | head -1)
+# 28/11 (issue #9): el instalador ya lee el chip en Windows y lo pasa en SOC_WINDOWS (validado: va a sed); la lectura por interop queda de respaldo.
+SOC=$(printf '%s' "$SOC_WINDOWS" | grep -xE 'X[0-9][A-Z0-9-]*[0-9]' | head -1)
+[ -n "$SOC" ] || SOC=$(cd /mnt/c && timeout 30 powershell.exe -NoProfile -Command '(Get-CimInstance Win32_Processor).Name' 2>/dev/null | grep -oE 'X[0-9][A-Z0-9-]*[0-9]' | head -1)
 if [ -n "$SOC" ]; then
   sed -e 's/^ro.soc.manufacturer=.*/ro.soc.manufacturer=Qualcomm/' -e "s/^ro.soc.model=.*/ro.soc.model=$SOC/" $V/build.prop > $W/build.prop
   cat $W/build.prop > $V/build.prop
@@ -240,7 +248,7 @@ dd if=$W/vendor_hv.erofs of=$A bs=4096 seek=$((VO / 4096)) conv=notrunc status=n
 # (RutaA/fase4/kernel_ashmem) ya no hace falta: con memfd sin memfd_class se rompían las colas FMQ del audio.
 # Offsets de super: RutaA/fase4/lp_particiones.py. Se genera una vez (caché en $W).
 SO=803209216; SMAX=142467072
-SEV=44   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
+SEV=45   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
 [ "$(cat $W/system_ext_hv.version 2>/dev/null)" = $SEV ] || rm -f $W/system_ext_hv.erofs
 if [ ! -f $W/system_ext_hv.erofs ]; then
   dd if=$A of=/tmp/se.erofs bs=1M iflag=skip_bytes,count_bytes skip=$SO count=$SMAX status=none

@@ -419,6 +419,8 @@ public class Agente {
     static void split() throws Exception {
         int id = tareaFrente();
         if (id <= 0) return;
+        // 28/11 (issue #10): con una división activa la tarea ya está en una mitad y moveToSideStage tira SystemUI
+        if (sh("dumpsys activity service SystemUIService WMShell").contains("isSplitActive=true")) return;
         sh("dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage " + id + " 0 >/dev/null 2>&1");   // SystemUI escribe a /dev/null: sin permiso sobre /data/local/tmp
         Thread.sleep(150);
         sh("input keyevent 187");
@@ -703,16 +705,30 @@ public class Agente {
     static String ejecutar(String[] p) throws Exception {
         if (p[0].equals("dividir") && p.length == 2 && p[1].matches("[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+")) {
             String comp = p[1], pkg = comp.substring(0, comp.indexOf('/'));
+            // 28/11: con una división ya activa la tarea de antes está en una mitad y Shell lanza "taskId is in split" (SystemUI se cae): se sale antes de abrir la app
+            final String wm = "dumpsys activity service SystemUIService WMShell";
+            if (sh(wm).contains("isSplitActive=true")) {
+                int f = tareaFrente();
+                if (f > 0) sh(wm + " splitscreen exitSplitScreen " + f + " >/dev/null 2>&1");
+                for (int i = 0; i < 8 && sh(wm).contains("isSplitActive=true"); i++) Thread.sleep(125);
+            }
             sh("am start -W -n " + comp.replace("$", "\\$") + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER");
             // tareas de arriba abajo: la primera que no sea esta app ni el launcher es la que se usaba antes
-            String otra = null;
-            for (String t : sh("am stack list").split("\n")) {
-                t = t.trim();
-                if (!t.startsWith("taskId=") || t.startsWith("taskId=0:") || t.contains(" " + pkg + "/") || t.contains("com.surfacedual.launcher/")) continue;
-                otra = t.substring(7, t.indexOf(':'));
-                break;
+            // 28/11: se espera (hasta 1,5 s) a que la app destino esté visible; si no, Shell deshace la división y queda una mitad negra
+            String otra = null; boolean visible = false;
+            for (int i = 0; i < 6 && !visible; i++) {
+                if (i > 0) Thread.sleep(250);
+                otra = null;
+                for (String t : sh("am stack list").split("\n")) {
+                    t = t.trim();
+                    int k = t.indexOf(':');
+                    if (!t.startsWith("taskId=") || k <= 7 || t.startsWith("taskId=0:") || t.contains("com.surfacedual.launcher/")) continue;
+                    if (t.contains(" " + pkg + "/")) visible |= t.contains("visible=true");
+                    else if (otra == null) otra = t.substring(7, k);
+                }
             }
-            if (otra != null) sh("dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage " + otra + " 0 >/dev/null 2>&1");
+            if (!visible) Log.w(TAG, "dividir " + comp + ": la app no llegó al frente, sin dividir");
+            else if (otra != null) sh(wm + " splitscreen moveToSideStage " + otra + " 0 >/dev/null 2>&1");
             Log.i(TAG, "dividir " + comp + " junto a la tarea " + otra);
         } else if (p[0].equals("traer") && p.length == 2 && p[1].matches("[A-Za-z0-9_.]+")) {
             if (!traer(p[1])) return null;   // sin tarea de esa app: el launcher la abre como siempre

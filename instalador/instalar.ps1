@@ -185,7 +185,8 @@ if ($Origen -ne $Destino -and $hecho.Copiado -and -not $hecho.Launcher -and $img
       for ($i = 0; $i -lt 5 -and (Get-VHD -Path $r).Attached; $i++) { Dismount-VHD -Path $r -ErrorAction SilentlyContinue; if ((Get-VHD -Path $r).Attached) { Start-Sleep 2 } }
       if ((Get-VHD -Path $r).Attached) { throw (T "No se pudo desmontar ${r}: reinicie Windows y repita Instalar.cmd." "Could not unmount ${r}: restart Windows and run Instalar.cmd again.") }
     }
-    & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh"
+    $soc = [regex]::Match((Get-CimInstance Win32_Processor | Select-Object -First 1).Name, 'X[0-9][A-Z0-9-]*[0-9]').Value   # chip leído en Windows (28/11, issue #9)
+    & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 SOC_WINDOWS=$soc bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh"
     $fallo = $LASTEXITCODE; Soltar-Wsl
     if ($fallo) { throw (T "No se pudo rearmar Android (código $fallo). Sus datos no se tocaron: repita Instalar.cmd." "Android could not be rebuilt (code $fallo). Your data was not touched: run Instalar.cmd again.") }
     Copy-Item (Join-Path $Destino 'instalador\imagen.txt') (Join-Path $Destino 'instalador\imagen_instalada.txt')
@@ -207,7 +208,8 @@ if (-not (Test-Path (Join-Path $f4 'android.vhdx')) -or $Simular) {
   }
   Hacer (T 'armar Android dentro del Linux auxiliar (instalador/armar.sh: descarga la imagen, la adapta y toma el número de serie de ESTE equipo)' 'build Android inside the helper Linux (instalador/armar.sh: downloads the image, adapts it and takes the serial number of THIS PC)') {
     $r = Ruta-Wsl $Destino
-    & wsl.exe -d $DISTRO -u root -e env SD_LICENCIA_GOOGLE=ACEPTO SD_IDIOMA=$Idioma bash "$r/instalador/armar.sh" $r
+    $soc = [regex]::Match((Get-CimInstance Win32_Processor | Select-Object -First 1).Name, 'X[0-9][A-Z0-9-]*[0-9]').Value   # armar.sh lo hereda hasta preparar.sh (28/11, issue #9)
+    & wsl.exe -d $DISTRO -u root -e env SD_LICENCIA_GOOGLE=ACEPTO SD_IDIOMA=$Idioma SOC_WINDOWS=$soc bash "$r/instalador/armar.sh" $r
     if ($LASTEXITCODE) { throw (T 'El armado de Android falló (el motivo está en las líneas de arriba). Repita Instalar.cmd: sigue donde se quedó.' 'Building Android failed (the reason is in the lines above). Run Instalar.cmd again: it continues where it stopped.') }
     Soltar-Wsl
     # Recibo de la versión de Android armada: el actualizador solo rearma cuando cambia (actualizar.ps1).

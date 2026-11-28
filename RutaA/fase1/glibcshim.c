@@ -45,7 +45,17 @@ EXPORT int __isoc99_sscanf(const char *s, const char *fmt, ...) { va_list ap; va
 EXPORT wchar_t *__wcsncpy_chk(wchar_t *d, const wchar_t *s, size_t n, size_t dl) { if (n > dl) abort(); return wcsncpy(d, s, n); }
 EXPORT char *nombre_corto __asm__("program_invocation_short_name");   // dato de glibc; Bionic solo tiene getprogname()
 EXPORT char *nombre_largo __asm__("program_invocation_name");          // su gemelo (Gemini)
+// Resto de la familia scanf (issue #11: el controlador de Adreno X2 pide más que sscanf); los que falten los detecta comprobar_simbolos.sh.
 EXPORT int __isoc23_scanf(const char *fmt, ...) { va_list ap; va_start(ap, fmt); int r = vscanf(fmt, ap); va_end(ap); return r; }
+EXPORT int __isoc99_scanf(const char *fmt, ...) { va_list ap; va_start(ap, fmt); int r = vscanf(fmt, ap); va_end(ap); return r; }
+EXPORT int __isoc99_fscanf(FILE *f, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int r = vfscanf(f, fmt, ap); va_end(ap); return r; }
+EXPORT int __isoc99_vscanf(const char *fmt, va_list ap) { return vscanf(fmt, ap); }
+EXPORT int __isoc99_vfscanf(FILE *f, const char *fmt, va_list ap) { return vfscanf(f, fmt, ap); }
+EXPORT int __isoc99_vsscanf(const char *s, const char *fmt, va_list ap) { return vsscanf(s, fmt, ap); }
+EXPORT int __isoc23_fscanf(FILE *f, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int r = vfscanf(f, fmt, ap); va_end(ap); return r; }
+EXPORT int __isoc23_vscanf(const char *fmt, va_list ap) { return vscanf(fmt, ap); }
+EXPORT int __isoc23_vfscanf(FILE *f, const char *fmt, va_list ap) { return vfscanf(f, fmt, ap); }
+EXPORT int __isoc23_vsscanf(const char *s, const char *fmt, va_list ap) { return vsscanf(s, fmt, ap); }
 EXPORT long __isoc23_strtol(const char *s, char **e, int b) { return strtol(s, e, b); }
 EXPORT long long __isoc23_strtoll(const char *s, char **e, int b) { return strtoll(s, e, b); }
 EXPORT unsigned long __isoc23_strtoul(const char *s, char **e, int b) { return strtoul(s, e, b); }
