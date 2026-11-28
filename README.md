@@ -111,6 +111,18 @@ The only ways around it would be faking another device's identity or using leake
 never will. **Use Netflix on Windows** (attach the keyboard), where it works normally. Other apps that require a
 Google-certified device (some banking apps, for example) may not work either.
 
+## Work in progress
+
+- **Surface Dual Full** (in development, it can take a while): an optional mode for when you need all the memory and all the
+  processor cores for Android. The Surface restarts straight into Android, with no Windows underneath, and when you shut
+  Android down it starts Windows again. It is the same Android as always (same apps, accounts and files), only with the whole
+  device for itself. The usual mode stays exactly as it is. Goals: BitLocker never asks for its key, and less battery use
+  than Windows for the same task.
+- **Vulkan** for games: Android already sees the Adreno GPU through Vulkan 1.2, but the piece that shows Vulkan images on
+  screen is still being written. Until then Vulkan is not advertised, so apps use OpenGL and do not crash.
+- **Surface Pro 12th Edition (Snapdragon X2):** we don't have that model or the budget for it, so it is fixed step by step
+  from what its users report ([#11](../../issues/11)).
+
 ## How it works (short version)
 
 Android runs inside a Windows virtual machine (Hyper-V), separate from your files. Under the hood: Hyper-V runs Google's official Android image with a custom Linux kernel (based on Microsoft's WSL kernel).

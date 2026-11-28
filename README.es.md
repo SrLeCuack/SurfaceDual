@@ -112,6 +112,18 @@ Las únicas formas de saltarlo serían falsificar la identidad de otro equipo o 
 hace ni lo hará. **Usa Netflix en Windows** (pon el teclado), donde funciona normal. Otras apps que exigen un equipo
 certificado por Google (algunas de bancos, por ejemplo) pueden no funcionar tampoco.
 
+## En desarrollo
+
+- **Surface Dual Full** (en desarrollo, puede tardar): un modo opcional para cuando necesites toda la memoria y todos los
+  núcleos del procesador para Android. La Surface se reinicia directo en Android, sin Windows debajo, y al apagar Android
+  vuelve a arrancar Windows. Es el mismo Android de siempre (mismas apps, cuentas y archivos), solo que con todo el equipo
+  para él. El modo de siempre se queda igual. Metas: que BitLocker nunca pida su clave y que gaste menos batería que Windows
+  en la misma tarea.
+- **Vulkan** para juegos: Android ya ve la GPU Adreno por Vulkan 1.2, pero aún se está programando la pieza que muestra en
+  pantalla las imágenes de Vulkan. Mientras tanto no se anuncia, así que las apps usan OpenGL y no se cierran.
+- **Surface Pro 12.ª edición (Snapdragon X2):** no contamos con ese modelo ni con presupuesto para él, así que se va
+  arreglando paso a paso con lo que reporten sus usuarios ([#11](../../issues/11)).
+
 ## Cómo funciona (resumen)
 
 Android corre dentro de una máquina virtual de Windows (Hyper-V), aparte de tus archivos. Por dentro: Hyper-V ejecuta la imagen oficial de Android de Google con un kernel de Linux propio (basado en el
