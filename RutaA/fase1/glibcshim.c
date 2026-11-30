@@ -207,3 +207,92 @@ EXPORT int sd_sigaction(int s, const struct sigaction_glibc *n, struct sigaction
     if (!r && o) { memset(o, 0, sizeof *o); o->h = (void *) bo.sa_handler; o->flags = bo.sa_flags; o->restorer = bo.sa_restorer; memcpy(o->mask, &bo.sa_mask, sizeof bo.sa_mask); }
     return r;
 }
+
+// --- Candado único del UMD de Qualcomm (fase 4) -----------------------------------------------------------------
+// El UMD no es seguro con llamadas concurrentes (corrupción de heap, SIGSEGV en su librería de blit) y un proceso puede
+// tener a la vez Mesa d3d12 (GL, HWUI) y dozen (Vulkan, juegos) sobre la MISMA copia del UMD. Esta capa la cargan las dos
+// (NEEDED del UMD), así que aquí vive el mutex que comparten (RutaA/fase1b/parches/d3d12_umd_comun.patch y
+// dzn_android_native_buffer.patch lo buscan por dlsym y, sin él, usan uno propio). Recursivo: un candado puede tomarse dentro de otro.
+#include <pthread.h>
+static pthread_mutex_t sd_umd_mtx = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+EXPORT void sd_umd_lock(void) { pthread_mutex_lock(&sd_umd_mtx); }
+EXPORT void sd_umd_unlock(void) { pthread_mutex_unlock(&sd_umd_mtx); }
+
+// --- malloc de las libs de glibc (fase 4) ------------------------------------------------------------------------
+// Las libs de Microsoft/Qualcomm solo se han probado con el malloc de glibc, que da 8 bytes de holgura a los bloques de
+// 16·k bytes (uno de 32 mide 40): escribir un poco fuera ahí no rompe nada; con Scudo pisa la cabecera del bloque vecino
+// ("corrupted chunk header" al liberarlo). Cada bloque suyo lleva una cola (canario, quién lo pidió, marca) que absorbe
+// el desborde y, al liberar, avisa por logcat de quién pidió el bloque pisado. graficos.sh les renombra malloc y compañía.
+#include <malloc.h>
+#include <stdint.h>
+#define COLA 32
+#define CANARIO 0xA5C35A3CA5C35A3CULL
+// La cola va al FINAL del tamaño utilizable del bloque (no en p+n): Scudo redondea los bloques grandes/alineados y así
+// sd_mirar la encuentra sin suponer que malloc_usable_size == n+COLA. Lleva el tamaño pedido para el aviso.
+static void *sd_cola(void *p, size_t n, void *quien) {
+    if (p) {
+        size_t u = malloc_usable_size(p);
+        memcpy((char *) p + u - COLA, (uint64_t[4]) {CANARIO, (uint64_t) quien, (uint64_t) p ^ CANARIO, n}, COLA);
+    }
+    return p;
+}
+static void sd_mirar(void *p) {
+    size_t u = malloc_usable_size(p); uint64_t c[4];
+    if (u < COLA) return;
+    memcpy(c, (char *) p + u - COLA, COLA);
+    if (c[2] != ((uint64_t) p ^ CANARIO) || c[0] == CANARIO) return;   // no es nuestro (lo pidió Bionic) o está intacto
+    static int avisos; Dl_info d = {0};
+    if (__atomic_fetch_add(&avisos, 1, __ATOMIC_RELAXED) >= 16) return;   // un fallo repetido no debe inundar logcat
+    void *log = dlopen("liblog.so", RTLD_NOW); int (*imp)(int, const char *, const char *, ...) = log ? dlsym(log, "__android_log_print") : NULL;
+    dladdr((void *) c[1], &d);
+    if (imp) imp(6 /* ERROR */, "glibcshim", "desborde absorbido: bloque de %zu bytes pedido desde %s+0x%lx, cola %016lx",
+                 (size_t) c[3], d.dli_fname ? d.dli_fname : "?", (unsigned long) (c[1] - (uint64_t) d.dli_fbase), (unsigned long) c[0]);
+}
+#define SD_GRANDE(n) ((n) > SIZE_MAX - COLA)
+EXPORT void *sd_malloc(size_t n) {
+    if (SD_GRANDE(n)) { errno = ENOMEM; return NULL; }
+    return sd_cola(malloc(n + COLA), n, __builtin_return_address(0));
+}
+EXPORT void *sd_calloc(size_t a, size_t b) {
+    if (b && a > (SIZE_MAX - COLA) / b) { errno = ENOMEM; return NULL; }
+    return sd_cola(calloc(1, a * b + COLA), a * b, __builtin_return_address(0));
+}
+EXPORT void sd_free(void *p) { if (p) sd_mirar(p); free(p); }
+EXPORT void *sd_realloc(void *p, size_t n) {
+    if (p) sd_mirar(p);
+    if (p && !n) { free(p); return NULL; }   // glibc: realloc(p, 0) libera
+    if (SD_GRANDE(n)) { errno = ENOMEM; return NULL; }   // el bloque original sigue valido, como pide realloc
+    return sd_cola(realloc(p, n + COLA), n, __builtin_return_address(0));
+}
+EXPORT int sd_posix_memalign(void **r, size_t al, size_t n) {
+    if (SD_GRANDE(n)) return ENOMEM;
+    int e = posix_memalign(r, al, n + COLA);
+    if (!e) sd_cola(*r, n, __builtin_return_address(0));
+    return e;
+}
+// glibc acepta cualquier tamaño; el aligned_alloc de Bionic exige un múltiplo de la alineación (con la cola no lo sería).
+EXPORT void *sd_aligned_alloc(size_t al, size_t n) {
+    void *p;
+    if (SD_GRANDE(n)) { errno = ENOMEM; return NULL; }
+    return posix_memalign(&p, al < sizeof p ? sizeof p : al, n + COLA) ? NULL : sd_cola(p, n, __builtin_return_address(0));
+}
+// struct mallinfo: 10 int en glibc (40 bytes), 10 size_t en Bionic (80): sin traducir, Bionic escribe 40 bytes de más en la
+// pila de quien llama (llvm::sys::Process::GetTotalMemoryUsage del compilador de shaders pierde su dirección de retorno).
+struct mallinfo_glibc { int v[10]; };
+_Static_assert(sizeof(struct mallinfo) == 10 * sizeof(size_t), "mallinfo de Bionic");
+EXPORT struct mallinfo_glibc sd_mallinfo(void) {
+    struct mallinfo m = mallinfo(); struct mallinfo_glibc g;
+    for (int i = 0; i < 10; i++) g.v[i] = (int) ((size_t *) &m)[i];
+    return g;
+}
+// Los _SC_* de glibc no son los de Bionic: 30 (página) era _SC_XOPEN_ENH_I18N = 1 para el UMD y 83/84 (núcleos) daban
+// 200809 a D3D12 y al compilador. Solo piden estos cuatro (desensamblado, UMD 31.0.178); otro nuevo falla en vez de mentir.
+EXPORT long sd_sysconf(int n) {
+    switch (n) {
+        case 0: return sysconf(_SC_ARG_MAX);
+        case 30: return sysconf(_SC_PAGESIZE);
+        case 83: return sysconf(_SC_NPROCESSORS_CONF);
+        case 84: return sysconf(_SC_NPROCESSORS_ONLN);
+        default: errno = EINVAL; return -1;
+    }
+}

@@ -532,6 +532,8 @@ private:
 class Almacen : public C2ComponentStore {
 public:
     Almacen() : mReflector(std::make_shared<C2ReflectorHelper>()), mIntfAlmacen(mReflector) {
+        // 28/11 modo compatible (la sonda de GPU fijó vendor.sd.gpu_cpu=1): sin GPU no hay códecs nuestros; quedan los c2.android.* por software.
+        if (property_get_bool("vendor.sd.gpu_cpu", false)) { ALOGI("modo compatible: sin c2.surfacedual.*"); return; }
         for (const Codec &c : kCodecs) {
             auto t = std::make_shared<C2Component::Traits>();
             t->name = c.nombre; t->domain = C2Component::DOMAIN_VIDEO; t->kind = C2Component::KIND_DECODER;

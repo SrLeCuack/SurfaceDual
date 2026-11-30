@@ -18,6 +18,9 @@ Es una alternativa al Subsistema de Windows para Android (WSA), que Microsoft re
   Medido: reanudar Android 0,1 s, ponerlo en pausa 4,9 s, arranque en frío 33-36 s.
 - **Gráficos por GPU** (la Adreno del Snapdragon, compartida con Windows) y **vídeo por hardware** dentro de Android.
 - **Google Play**, con cuenta de Google y apps normales.
+- **Vulkan 1.2** para juegos y apps 3D (juegos Unity/Unreal, emuladores, apps de vídeo e IA que lo prefieren), en la GPU
+  Adreno real: 3DMark Wild Life llega al final ("Maxed Out"). Soporta las texturas de móvil (ETC2/ASTC).
+- **Pantalla pensada para la batería:** cambia sola entre 120, 60 y 48 Hz, y solo se envían a Windows las zonas que cambian.
 - **Modo lectura** para manga, manhwa y libros: un botón en los ajustes rápidos que deja la pantalla a 48 Hz con la página quieta,
   quita las animaciones y pone a dormir lo que no hace falta. Nunca usa escala de grises.
 - **Sonido y micrófono, cámaras, giro de pantalla y sensores, carpetas de Windows dentro de Android y Chromecast.**
@@ -119,10 +122,9 @@ certificado por Google (algunas de bancos, por ejemplo) pueden no funcionar tamp
   vuelve a arrancar Windows. Es el mismo Android de siempre (mismas apps, cuentas y archivos), solo que con todo el equipo
   para él. El modo de siempre se queda igual. Metas: que BitLocker nunca pida su clave y que gaste menos batería que Windows
   en la misma tarea.
-- **Vulkan** para juegos: Android ya ve la GPU Adreno por Vulkan 1.2, pero aún se está programando la pieza que muestra en
-  pantalla las imágenes de Vulkan. Mientras tanto no se anuncia, así que las apps usan OpenGL y no se cierran.
-- **Surface Pro 12.ª edición (Snapdragon X2):** no contamos con ese modelo ni con presupuesto para él, así que se va
-  arreglando paso a paso con lo que reporten sus usuarios ([#11](../../issues/11)).
+- **Surface Pro 12.ª edición (Snapdragon X2):** desde la 1.0.21 Android arranca en un *modo compatible* (dibuja con el
+  procesador y Windows lo muestra a pantalla completa) cuando el driver gráfico del X2 falla dentro de la máquina virtual.
+  No contamos con ese modelo, así que se va arreglando con lo que reporten sus usuarios ([#11](../../issues/11)).
 
 ## Cómo funciona (resumen)
 

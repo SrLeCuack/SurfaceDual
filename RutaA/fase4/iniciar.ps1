@@ -12,7 +12,8 @@ if ($c -and $c.LastWriteTime -gt (Get-Date).AddHours(-1)) {
 }
 # Menos de 24 GB: antes de encender Android se congelan los programas de Windows y se vacía su memoria (pantallas azules de
 # dxgmms2 con la RAM y la memoria de vídeo llenas, ESTADO.md 175). Al volver a Windows: pausar.ps1 o el Visor los descongelan.
-if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB -lt 24) { try { & (Join-Path $PSScriptRoot 'congelar.ps1') -Accion Congelar | Out-Null } catch { } }
+$ramGB = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB   # una sola consulta CIM (29/11)
+if ($ramGB -lt 24) { try { & (Join-Path $PSScriptRoot 'congelar.ps1') -Accion Congelar | Out-Null } catch { } }
 trap { try { & (Join-Path $PSScriptRoot 'congelar.ps1') -Accion Descongelar } catch { }; break }   # Android no arrancó: Windows, tal como estaba
 $vm = Get-VM -Name $n -ErrorAction SilentlyContinue
 if (-not $vm) { & (Join-Path $PSScriptRoot 'crear_vm.ps1') -Segundos 2 | Out-Null; $vm = Get-VM -Name $n }
@@ -24,6 +25,8 @@ switch ($vm.State) {
     # denegado" (19/11). Se da el mismo que pone Hyper-V; repetirlo no cambia nada. Y los registros de %TEMP% no crecen sin tope.
     Get-VMHardDiskDrive -VMName $n | ForEach-Object { icacls $_.Path /grant "NT VIRTUAL MACHINE\$($vm.Id.Guid):(R,W)" | Out-Null }
     Get-Item "$env:TEMP\visorvm_*.log", "$env:TEMP\surfacedual_*.log" -ErrorAction SilentlyContinue | Where-Object Length -gt 1MB | Remove-Item -ErrorAction SilentlyContinue
+    # 29/11: KVP, VSS y Guest Service sin uso (la IP sale por mDNS); por GUID (el nombre sale traducido). Vale también para VMs ya creadas. Revertir: Enable-VMIntegrationService.
+    Get-VMIntegrationService -VMName $n | Where-Object { $_.Id -match '2A34B1C2-FD73-4043-8A5B-DD2159BC743F|5CED1297-4598-4915-A5FC-AD21BB4D02A4|6C09BB55-D683-4DA0-8931-C9BF705F6480' } | Disable-VMIntegrationService -ErrorAction SilentlyContinue
     # Memoria según la del equipo (20/11). Android usa 2,9 GB en reposo y 3,8 GB con 8 apps + vídeo (17/11). Con 32 GB, 8 (o 6
     # si no caben). Con 16 GB, 6: con 8, a Windows le quedaban ~8 GB y con el navegador usaba el disco como memoria (congelamientos
     # de un probador). Sin memoria libre Hyper-V no arranca (OutOfMemory, medido con 4 GB libres): se avisa, se "duerme" la memoria
@@ -35,7 +38,7 @@ switch ($vm.State) {
     # RAM de Windows); con 4 GB, sin fallos. Android usa 2,9-3,8 GB (medido 17/11). Así: 4 GB con menos de 24 GB, 8 con 32;
     # HKCU\Software\SurfaceDual\MemoriaVmGB (número) la fija a mano. Si no cabe, se baja por la escalera 8, 6, 5, 4.
     $tope = (Get-ItemProperty 'HKCU:\Software\SurfaceDual' -ErrorAction SilentlyContinue).MemoriaVmGB -as [int]   # texto u otro tipo: como si no estuviera (Codex)
-    if (-not $tope) { $tope = if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB -ge 24) { 8 } else { 4 } }
+    if (-not $tope) { $tope = if ($ramGB -ge 24) { 8 } else { 4 } }
     $tam = @(8, 6, 5, 4 | Where-Object { $_ -le $tope }); if (-not $tam) { $tam = @(4) }
     function Falta { try { (Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory).AvailableMBytes / 1024 -lt $tam[-1] + 0.5 } catch { $true } }
     $frio = Get-Date; $arrancada = $false; $fallo = $null; $memoria = $false
@@ -63,6 +66,7 @@ switch ($vm.State) {
 }
 $id = (Get-VM -Name $n).Id.Guid
 # VM corriendo: los ayudantes que esperaban la reanudación (VmActiva, HvPuente.cs) reintentan ya.
+$p0 = $null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\SurfaceDualVmPausada', [ref]$p0)) { [void]$p0.Reset() }   # primero el flanco de pausa (VmPausada, HvPuente.cs)
 $a = $null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\SurfaceDualVmActiva', [ref]$a)) { [void]$a.Set() }
 # Un Visor de otra VM (rearme = VM nueva con otro Id) se queda en "arrancando" para siempre: fuera, y se abre uno nuevo.
 # Solo el que lleva OTRO VmId: el que abre la Bandeja va sin argumentos (busca la VM él solo) y matarlo dejaba a Android

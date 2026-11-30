@@ -58,6 +58,32 @@ bool esperar(int fence) {
     return r == 1 && !(p.revents & (POLLERR | POLLNVAL));
 }
 
+// Grabar en serie con Mesa y dozen del mismo proceso (mismo UMD de Qualcomm: no aguanta dos hilos a la vez; corrupción de heap
+// medida en 3DMark). El candado es sd_umd_lock de libglibcshim.so (recursivo, compartido con Mesa d3d12 y dozen); sin la capa,
+// el de Mesa (RutaA/fase1b/parches/d3d12_umd_serie.patch). Sin ninguno (códecs) no hace nada. Al encontrarlo se queda abierto
+// (no se descarga) y los punteros se guardan: sin dlopen por copia. Va antes de todo lo que toca el dispositivo D3D12 del mapper:
+// crear dispositivo/cola/lista/recursos y OpenSharedHandle también llaman al UMD desde hilos de la app.
+struct EnSerieUmd {
+    using Fn = void (*)();
+    Fn soltar = nullptr;
+    EnSerieUmd() {
+        static std::atomic<Fn> tomarG{nullptr}, soltarG{nullptr};
+        if (!soltarG) {
+            Fn t = nullptr, u = nullptr;
+            if (void *c = dlopen("libglibcshim.so", RTLD_NOW | RTLD_NOLOAD)) {   // referencia que nunca se suelta
+                t = (Fn)dlsym(c, "sd_umd_lock"); u = (Fn)dlsym(c, "sd_umd_unlock");
+            }
+            if (!t || !u) {
+                void *m = dlopen("libgallium_dri.so", RTLD_NOW | RTLD_NOLOAD);   // referencia que nunca se suelta
+                t = m ? (Fn)dlsym(m, "d3d12_sd_umd_lock") : nullptr; u = m ? (Fn)dlsym(m, "d3d12_sd_umd_unlock") : nullptr;
+                if ((!t || !u) && m) dlclose(m);
+            }
+            if (t && u) { tomarG = t; soltarG = u; }
+        }
+        if ((soltar = soltarG.load())) tomarG.load()();
+    }
+    ~EnSerieUmd() { if (soltar) soltar(); }
+};
 // Lock de CPU de una textura D3D12 (montón DEFAULT; el CUSTOM compartido lo rechaza el driver): copia por GPU a un búfer
 // READBACK al leer y desde uno UPLOAD al escribir, con una cola propia del proceso (perezosa). Cola COMPUTE: copia y
 // también lanza yuv.hlsl.
@@ -65,6 +91,7 @@ struct Gpu { ID3D12CommandQueue *q = nullptr; ID3D12CommandAllocator *ca = nullp
              ID3D12Fence *f = nullptr; UINT64 v = 0; };
 Gpu *gpu() {
     static Gpu *g = [] () -> Gpu * {
+        EnSerieUmd serie;
         ID3D12Device *d = sdg::dispositivo();
         auto *x = new Gpu;
         D3D12_COMMAND_QUEUE_DESC qd = {}; qd.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
@@ -78,6 +105,7 @@ Gpu *gpu() {
     return g;
 }
 ID3D12Resource *bufer(D3D12_HEAP_TYPE t, UINT64 n) {
+    EnSerieUmd serie;
     D3D12_HEAP_PROPERTIES hp = {t};
     D3D12_RESOURCE_DESC rd = {}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = n; rd.Height = 1; rd.DepthOrArraySize = 1;
     rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -93,8 +121,8 @@ ID3D12Resource *bufer(D3D12_HEAP_TYPE t, UINT64 n) {
 // shortcut: no escucha la presión de memoria (onTrimMemory es de Java); lo acota el vigía a los periodos con subidas.
 std::mutex mxU;
 std::condition_variable cvU;
-ID3D12Resource *u = nullptr;
-UINT64 tamU = 0, tamCalentando = 0;
+ID3D12Resource *u = nullptr, *lec = nullptr;   // lec: READBACK de lectura reutilizado igual (29/11)
+UINT64 tamL = 0, tamU = 0, tamCalentando = 0;
 bool vigia = false;
 std::chrono::steady_clock::time_point usoU;
 void vigilar() {   // bajo mxU, con u puesto
@@ -109,6 +137,7 @@ void vigilar() {   // bajo mxU, con u puesto
             cvU.wait_until(l, fin);
         }
         if (u && !tamCalentando) { u->Release(); u = nullptr; tamU = 0; }
+        if (lec) { lec->Release(); lec = nullptr; tamL = 0; }
         vigia = false;
     }).detach();
 }
@@ -121,8 +150,21 @@ ID3D12Resource *subida(UINT64 n) {
         l.lock();
         if (r && tamU < n) { if (u) u->Release(); u = r; tamU = n; } else if (r) r->Release();
     }
-    if (u) { u->AddRef(); vigilar(); }
+    if (!u || tamU < n) return nullptr;   // no se pudo ampliar: nunca devolver el búfer pequeño
+    u->AddRef(); vigilar();
     return u;
+}
+ID3D12Resource *lectura(UINT64 n) {   // los locks van bajo mx: un uso a la vez por proceso
+    std::unique_lock<std::mutex> l(mxU);
+    if (tamL < n) {
+        l.unlock();
+        ID3D12Resource *r = bufer(D3D12_HEAP_TYPE_READBACK, n);
+        l.lock();
+        if (r && tamL < n) { if (lec) lec->Release(); lec = r; tamL = n; } else if (r) r->Release();
+    }
+    if (!lec || tamL < n) return nullptr;   // no se pudo ampliar: nunca devolver el búfer pequeño
+    lec->AddRef(); vigilar();
+    return lec;
 }
 void calentarSubida(UINT64 n) {
     static const bool sf = !strcmp(getprogname(), "surfaceflinger");   // importa los búferes de todos, no los escribe
@@ -134,6 +176,7 @@ void calentarSubida(UINT64 n) {
     }
     std::thread([n] {
         setpriority(PRIO_PROCESS, 0, 10);   // Linux: 0 = este hilo
+        { EnSerieUmd serie; (void)sdg::dispositivo(); }   // crear el dispositivo también llama al UMD
         ID3D12Resource *r = sdg::dispositivo() && gpu() ? bufer(D3D12_HEAP_TYPE_UPLOAD, n) : nullptr;   // gpu(): cola y lista también
         volatile uint8_t *p = nullptr;
         if (r && SUCCEEDED(r->Map(0, nullptr, (void **)&p))) { for (UINT64 i = 0; i < n; i += 4096) p[i] = 0; r->Unmap(0, nullptr); }
@@ -146,33 +189,21 @@ void calentarSubida(UINT64 n) {
         cvU.notify_all();
     }).detach();
 }
-// Grabar en serie con Mesa del mismo proceso (mismo dispositivo D3D12: el UMD de Qualcomm no aguanta dos hilos en su
-// librería de blit; RutaA/fase1b/parches/d3d12_umd_serie.patch, interruptor debug.mesa.sd.umd.serie). Sin Mesa cargado
-// (códecs) no hace nada. Al encontrarla se queda abierta (no se descarga) y los punteros se guardan: sin dlopen por copia.
-struct EnSerieUmd {
-    using Fn = void (*)();
-    Fn soltar = nullptr;
-    EnSerieUmd() {
-        static std::atomic<Fn> tomarG{nullptr}, soltarG{nullptr};
-        if (!soltarG) {
-            void *m = dlopen("libgallium_dri.so", RTLD_NOW | RTLD_NOLOAD);   // referencia que nunca se suelta
-            Fn t = m ? (Fn)dlsym(m, "d3d12_sd_umd_lock") : nullptr, u = m ? (Fn)dlsym(m, "d3d12_sd_umd_unlock") : nullptr;
-            if (t && u) { tomarG = t; soltarG = u; } else if (m) dlclose(m);
-        }
-        if ((soltar = soltarG.load())) tomarG.load()();
-    }
-    ~EnSerieUmd() { if (soltar) soltar(); }
-};
 // Cierra la lista, la ejecuta y espera a la GPU.
 bool ejecutar(Gpu *g) {
-    if (FAILED(g->cl->Close())) return false;
-    ID3D12CommandList *l[] = {g->cl};
-    g->q->ExecuteCommandLists(1, l);
-    return SUCCEEDED(g->q->Signal(g->f, ++g->v)) && SUCCEEDED(g->f->SetEventOnCompletion(g->v, nullptr)) &&   // nullptr: espera
+    {
+        EnSerieUmd serie;   // solo enviar: la espera a la GPU va sin candado
+        if (FAILED(g->cl->Close())) return false;
+        ID3D12CommandList *l[] = {g->cl};
+        g->q->ExecuteCommandLists(1, l);
+        if (FAILED(g->q->Signal(g->f, ++g->v))) return false;
+    }
+    return SUCCEEDED(g->f->SetEventOnCompletion(g->v, nullptr)) &&   // nullptr: espera
            g->f->GetCompletedValue() != UINT64_MAX;
 }
 bool abrirTextura(buffer_handle_t b, Registro *r) {
     if (r->res) return true;
+    EnSerieUmd serie;
     ID3D12Device *d = sdg::dispositivo();
     return d && gpu() && SUCCEEDED(d->OpenSharedHandle((HANDLE)(intptr_t)fdRec(b), IID_PPV_ARGS(&r->res)));
 }
@@ -184,7 +215,7 @@ bool copiarGpu(buffer_handle_t b, Registro *r, bool haciaTextura) {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp; UINT filas; UINT64 bytesUtiles, total;
     d->GetCopyableFootprints(&desc, 0, 1, 0, &fp, &filas, &bytesUtiles, &total);
     filas = std::min<UINT>(filas, alto(b));   // copia mide bytesFila * alto del handle (lo trae la app): no pasar de ahí
-    ID3D12Resource *in = haciaTextura ? subida(total) : bufer(D3D12_HEAP_TYPE_READBACK, total);
+    ID3D12Resource *in = haciaTextura ? subida(total) : lectura(total);
     if (!in) return false;
     uint8_t *p = nullptr; size_t pitch = (size_t)bytesFila(b), n = std::min<size_t>(pitch, (size_t)bytesUtiles);
     if (haciaTextura) {
@@ -283,6 +314,7 @@ bool texturaCasa(const native_handle_t *h) {
     static const bool sf = !strcmp(getprogname(), "surfaceflinger");
     int t = sdg::entero(h, sdg::I_TIPO);
     if (!sf || (t != sdg::T_D3D12_GPU && t != sdg::T_YUV_GPU)) return true;
+    EnSerieUmd serie;
     ID3D12Device *d = sdg::dispositivo();
     ID3D12Resource *r = nullptr;
     if (!d || FAILED(d->OpenSharedHandle((HANDLE)(intptr_t)h->data[sdg::F_RECURSO], IID_PPV_ARGS(&r)))) return false;

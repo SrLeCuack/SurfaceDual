@@ -47,6 +47,7 @@
 (allow surfacedual_agente location_service_202604 (service_manager (find)))
 (allow surfacedual_agente clipboard_service_202604 (service_manager (find)))
 (allow surfacedual_agente appops_service_202604 (service_manager (find)))
+(allow surfacedual_agente appwidget_service_202604 (service_manager (find)))   ; permiso de widgets del launcher por binder (Agente.java, 29/11)
 (allow surfacedual_agente package_service_202604 (service_manager (find)))
 (allow surfacedual_agente audio_service_202604 (service_manager (find)))
 ; "apagar ya" (20/11): apagado ordenado por PowerManager.shutdown, el mismo del menú de Android.
@@ -166,3 +167,20 @@
 ; Sensores de Windows (hal/sensores): el HAL escucha en vsock 5009 y HvSensores.exe se conecta (create, bind y lo
 ; demás ya los da la política del emulador; faltan listen y accept).
 (allow hal_sensors_default self (vsock_socket (listen accept)))
+; Sonda de GPU (RutaA/fase4/hal/sonda, dominio del composer): decide vendor.sd.gpu_cpu (y vendor.mesa.gallium.driver para Mesa) y deja su
+; marca "prueba pendiente" en /data/vendor/sdgpu (tipo propio; vendor_file_contexts en graficos.sh, carpeta creada por vendor.sdgpu.rc).
+(allow hal_graphics_composer_default vendor_mesa_prop (property_service (set)))
+; vendor.sdgpu.rc (vendor_init) copia androidboot.sd_gpu a vendor.sd.gpu_force y, si la sonda no decidió, fija el modo compatible.
+(allow vendor_init_202604 vendor_mesa_prop (property_service (set)))
+(allow hal_graphics_composer_default property_socket_202604 (sock_file (write)))
+(allow hal_graphics_composer_default init_202604 (unix_stream_socket (connectto)))
+(type sdgpu_data_file)
+(roletype object_r sdgpu_data_file)
+(typeattributeset file_type (sdgpu_data_file))
+(typeattributeset data_file_type (sdgpu_data_file))
+(allow init_202604 sdgpu_data_file (dir (getattr setattr relabelto search write add_name)))
+; init monta (bind) el XML de permisos sin Vulkan sobre el de /vendor/etc/permissions en modo compatible (vendor.sdgpu.rc).
+(allow init_202604 vendor_configs_file_202604 (file (mounton)))
+(allow hal_graphics_composer_default vendor_data_file_202604 (dir (search getattr)))
+(allow hal_graphics_composer_default sdgpu_data_file (dir (search getattr open read write add_name remove_name)))
+(allow hal_graphics_composer_default sdgpu_data_file (file (create read write open getattr setattr unlink rename)))

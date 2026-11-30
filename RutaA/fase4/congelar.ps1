@@ -46,8 +46,9 @@ try {
   $n = 0
   foreach ($p in $enSesion | Where-Object { $_.ProcessName -in $nombres }) {
     try {
-      Add-Content $lista "$($p.Id),$($p.StartTime.Ticks)" -Encoding ascii   # anotado ANTES de congelar: si se corta, nada queda sin anotar (Codex)
-      if ([SD.Hielo]::NtSuspendProcess($p.Handle) -eq 0) { $n++ }   # descongelar uno que no llegó a congelarse no le hace nada
+      $h = $p.Handle; $ini = $p.StartTime.Ticks   # el handle ANTES de anotar: un programa elevado falla aquí y no deja línea huérfana
+      Add-Content $lista "$($p.Id),$ini" -Encoding ascii   # anotado ANTES de congelar: si se corta, nada queda sin anotar (Codex)
+      if ([SD.Hielo]::NtSuspendProcess($h) -eq 0) { $n++ }   # descongelar uno que no llegó a congelarse no le hace nada
     } catch { }   # sin permiso (programa como administrador): se deja
   }
   # Después de congelar: vaciar la memoria de los programas de la sesión (menos lo que dibuja la pantalla y Surface Dual).

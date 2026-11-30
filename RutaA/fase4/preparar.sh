@@ -25,7 +25,8 @@ system_ext  /system_ext  erofs ro  wait,logical,first_stage_mount
 /dev/block/by-name/sdgraficos  /vendor/lib64/wsl  erofs  ro  wait,first_stage_mount
 /dev/block/by-name/metadata  /metadata  ext4  noatime,nosuid,nodev  wait,formattable,first_stage_mount
 /dev/block/by-name/userdata  /data      ext4  noatime,nosuid,nodev  wait,check,formattable,latemount,fileencryption=aes-256-xts:aes-256-cts:v2,fsverity
-/dev/block/zram0 none swap defaults zramsize=50%
+# zram 75 % (antes 50 %): Android usa 2,9-3,8 GB de 4 GB; más swap comprimido (~2x) evita matar apps (29/11, sin medir aún)
+/dev/block/zram0 none swap defaults zramsize=75%
 FSTAB
 if [ "$VERIFICADO" = 1 ]; then sed -i -E '/^(system|vendor|product|system_ext) |sdgraficos/s/first_stage_mount/first_stage_mount,avb/' fstab.hyperv; fi
 # Imagen de producción: el ramdisk del emulador fuerza ro.debuggable=1 y ro.adb.secure=0 (force_debuggable, adb_debug.prop y
@@ -62,7 +63,7 @@ printf '/dev/block/by-name/userdata   u:object_r:userdata_block_device:s0
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/selinux/vendor_file_contexts
 # Mesa consulta vendor.mesa.* en cada proceso con GL; sin contexto propio (vendor_default_prop) las apps no pueden leerlas y
 # libc escribía "Access denied finding property" (~20 líneas/s con apps abiertas, medido 17/11). Tipo y lectura: surfacedual.cil.
-printf '\nvendor.mesa.                 u:object_r:vendor_mesa_prop:s0\n' >> $V/etc/selinux/vendor_property_contexts
+printf '\nvendor.mesa.                 u:object_r:vendor_mesa_prop:s0\nvendor.sd.gpu_cpu            u:object_r:vendor_mesa_prop:s0 exact string\nvendor.sd.gpu_force          u:object_r:vendor_mesa_prop:s0 exact string\nvendor.sd.vk                 u:object_r:vendor_mesa_prop:s0 exact string\n' >> $V/etc/selinux/vendor_property_contexts   # gpu_cpu/gpu_force/vk: sonda de GPU (28/11)
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/selinux/vendor_property_contexts
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/hw/init.ranchu.rc   # sed -i la borra
 # HAL de sensores del emulador: exige la tubería de QEMU, cae en bucle y system_server espera al HAL declarado hasta
@@ -111,19 +112,33 @@ setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/permiss
 # No anunciar lo que no respaldamos (18/11): KeyMint es por software (no hay almacén de claves por hardware) y no hay
 # arranque verificado (veritymode disabled, estado orange). Declarar de menos es honesto. Revertir: borrar estas 3 líneas.
 rm -f $V/etc/permissions/android.hardware.hardware_keystore_V4.xml
-# Vulkan (28/11, issue #8): el único ICD es vulkan.ranchu.so del emulador y ro.hardware.vulkan=0; no hay driver, no se anuncia.
+# Vulkan (28/11, issue #8): sin VULKAN=1 no hay ICD y ro.hardware.vulkan=0, no se anuncia. Con VULKAN=1 (prueba, graficos.sh instala dozen)
+# se anuncia Vulkan 1.2 (VK_MAKE_API_VERSION(0,1,2,0)=0x402000=4202496), level 0 y compute; deqp.level sigue fuera (dozen no es conformante).
 rm -f $V/etc/permissions/android.hardware.vulkan.level.xml $V/etc/permissions/android.hardware.vulkan.version.xml $V/etc/permissions/android.hardware.vulkan.compute.xml $V/etc/permissions/android.software.vulkan.deqp.level.xml
+if [ "${VULKAN:-1}" = 1 ]; then VKF='    <feature name="android.hardware.vulkan.level" version="0" />
+    <feature name="android.hardware.vulkan.version" version="4202496" />
+    <feature name="android.hardware.vulkan.compute" version="0" />
+    <unavailable-feature name="android.software.vulkan.deqp.level" />'
+else VKF='    <unavailable-feature name="android.hardware.vulkan.level" />
+    <unavailable-feature name="android.hardware.vulkan.version" />
+    <unavailable-feature name="android.hardware.vulkan.compute" />
+    <unavailable-feature name="android.software.vulkan.deqp.level" />'; fi
 printf '<?xml version="1.0" encoding="utf-8"?>
 <permissions>
     <unavailable-feature name="android.hardware.hardware_keystore" />
     <unavailable-feature name="android.software.verified_boot" />
-    <unavailable-feature name="android.hardware.vulkan.level" />
-    <unavailable-feature name="android.hardware.vulkan.version" />
-    <unavailable-feature name="android.hardware.vulkan.compute" />
-    <unavailable-feature name="android.software.vulkan.deqp.level" />
+%s
 </permissions>
-' > $V/etc/permissions/surfacedual_honesto.xml
+' "$VKF" > $V/etc/permissions/surfacedual_honesto.xml
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/permissions/surfacedual_honesto.xml
+# Modo compatible (gpu_cpu=1, sonda de GPU): sin Vulkan. vendor.sdgpu.rc (graficos.sh) monta con bind sobre surfacedual_honesto.xml
+# honesto_<vendor.sd.vk>.xml antes de que arranque system_server: el normal (con Vulkan) o el de aquí abajo (sin él).
+if [ "${VULKAN:-1}" = 1 ]; then
+  mkdir -p $V/etc/sd; cp $V/etc/permissions/surfacedual_honesto.xml $V/etc/sd/honesto_surfacedual.xml
+  sed -e 's|<feature name="android.hardware.vulkan.\([a-z]*\)" version="[0-9]*" />|<unavailable-feature name="android.hardware.vulkan.\1" />|' $V/etc/sd/honesto_surfacedual.xml > $V/etc/sd/honesto_0.xml
+  ! grep -q 'name="android.hardware.vulkan.[a-z]*" version' $V/etc/sd/honesto_0.xml
+  for f in $V/etc/sd $V/etc/sd/honesto_surfacedual.xml $V/etc/sd/honesto_0.xml; do setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $f; done
+fi
 # Lápiz (dispositivo "SurfaceDual_Pen" del visor): pantalla táctil interna que gira con Android. Antes lo escribía el agente
 # en /data/system/devices/idc al arrancar (root escribiendo datos del sistema); ahora va en la imagen, como los de QEMU.
 printf 'device.internal = 1\ntouch.deviceType = touchScreen\n# El visor entrega coordenadas del panel físico (Windows no gira con Android delante): Android las gira con su\n# pantalla, igual que el táctil ("rot").\ntouch.orientationAware = 1\n' > $V/usr/idc/SurfaceDual_Pen.idc
@@ -146,9 +161,9 @@ bash "$F/carpetas/instalar.sh" $V   # carpetas de Windows en /data/media/0 por 9
 # vez de "ranchu", el nombre del emulador. Con "ranchu" la app de Meet se creía en un emulador y usaba un motor de voz falso
 # (llamadas sin sonido ni micrófono, issue #5; leído en su código: Build.HARDWARE == goldfish/ranchu/cutf_cvm/starfish).
 # "surfacedual" y no "qcom": la GPU va por D3D12, no por el BSP Android de Qualcomm (Codex, Gemini). init carga
-# /vendor/etc/init/hw/init.${ro.hardware}.rc (se renombra) y la zram usaba fstab.${ro.hardware} (sigue con el de siempre).
-sed -i 's|swapon_all /vendor/etc/fstab.${ro.hardware}|swapon_all /vendor/etc/fstab.ranchu|' $V/etc/init/hw/init.ranchu.rc
-grep -q 'swapon_all /vendor/etc/fstab.ranchu' $V/etc/init/hw/init.ranchu.rc || { echo "ERROR: swapon_all no encontrado"; exit 1; }
+# /vendor/etc/init/hw/init.${ro.hardware}.rc (se renombra) y la zram usaba fstab.${ro.hardware} (ahora fstab.hyperv: zram al 75 %, el fstab.ranchu del emulador daba 50 %).
+sed -i 's|swapon_all /vendor/etc/fstab.${ro.hardware}|swapon_all /vendor/etc/fstab.hyperv|' $V/etc/init/hw/init.ranchu.rc
+grep -q 'swapon_all /vendor/etc/fstab.hyperv' $V/etc/init/hw/init.ranchu.rc || { echo "ERROR: swapon_all no encontrado"; exit 1; }
 mv $V/etc/init/hw/init.ranchu.rc $V/etc/init/hw/init.surfacedual.rc
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/hw/init.surfacedual.rc
 # Chip real de esta Surface, leído de Windows (X1E80100, X1P64100...): el vendor del emulador decía AOSP/ranchu. Sin lectura
@@ -174,6 +189,7 @@ src = open(sys.argv[1], encoding='utf-8').read()
 pares = dict(re.findall(r"'([a-z0-9_.]+)':\s*'([^']*)'", src))
 pares.pop('boot_devices', None)
 pares.pop('selinux', None)   # imagen user: init lo ignora y SELinux queda en enforcing (medido 17/11); no aparentar otra cosa
+if os.environ.get('SD_GPU') in ('cpu', 'gpu'): pares['sd_gpu'] = os.environ['SD_GPU']   # 28/11: fuerza el modo de GPU (sonda); sin esto la sonda decide
 pares.update({'boot_part_uuid': '58f96366-3c87-4bc2-add4-e423a556e2fd', 'fstab_suffix': 'hyperv', 'hardware': 'surfacedual',
               'verifiedbootstate': 'orange', 'console': 'ttyAMA0'})
 # Número de serie: el REAL de la Surface donde se instala (Win32_BIOS, usuario 18/11), leído en cada armado; nunca va al repo
@@ -248,7 +264,7 @@ dd if=$W/vendor_hv.erofs of=$A bs=4096 seek=$((VO / 4096)) conv=notrunc status=n
 # (RutaA/fase4/kernel_ashmem) ya no hace falta: con memfd sin memfd_class se rompían las colas FMQ del audio.
 # Offsets de super: RutaA/fase4/lp_particiones.py. Se genera una vez (caché en $W).
 SO=803209216; SMAX=142467072
-SEV=45   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
+SEV=50   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
 [ "$(cat $W/system_ext_hv.version 2>/dev/null)" = $SEV ] || rm -f $W/system_ext_hv.erofs
 if [ ! -f $W/system_ext_hv.erofs ]; then
   dd if=$A of=/tmp/se.erofs bs=1M iflag=skip_bytes,count_bytes skip=$SO count=$SMAX status=none
@@ -261,6 +277,7 @@ if [ ! -f $W/system_ext_hv.erofs ]; then
   # Rescue Party desactivado: ante caídas en bucle restaura de fábrica (mejor ver y arreglar la causa).
   # Ajustes en dos paneles (0.f): Settings solo parte la pantalla con persist.settings.large_screen_opt.enabled
   # (ActivityEmbeddingUtils.SHOULD_ENABLE_LARGE_SCREEN_OPTIMIZATION, AOSP main; medido 16/11: isSettingsSplitSupported = false).
+  # Memoria (29/11): swappiness 100 y page-cluster 0 (norma con zram: leer 1 página, sin lectura anticipada de swap); lmkd con el umbral PSI parcial de equipos de poca RAM (200 ms; AOSP lmkd.cpp: 70 normal, 200 low-ram).
   # wake_lock: dormido (doble toque en el launcher) el kernel entraba en suspensión y ya no despertaba con nada (ni toque,
   # ni adb, ni pausa/reanudar: medido 16/11) y el usuario veía negro. La batería la ahorra la pausa de la VM (VisorVM al ocultarse).
   # prime_shader_cache 0: SurfaceFlinger precompilaba sus shaders en el hilo RenderEngine (9,6 s en d3d12, medido con ftrace
@@ -271,7 +288,15 @@ if [ ! -f $W/system_ext_hv.erofs ]; then
   # vacío cuando la clave no llegaba al bootconfig; sin él PRODUCCION=1 da "unauthorized". Aquí (dominio init, antes que el
   # post-fs-data del vendor); desde el .rc del vendor no puede (vendor_init: denegado).
   # Agente con grupo shell: escribe sus temporales en /data/local/tmp (shell:shell 0771) sin CAP_DAC_OVERRIDE (SELinux 17/11).
-  printf 'on early-init\n    setprop persist.sys.disable_rescue true\n    setprop service.sf.prime_shader_cache 0\n\non boot\n    write /sys/power/wake_lock surfacedual\n    setprop persist.settings.large_screen_opt.enabled true\n    setprop service.adb.listen_addrs vsock:5555\n    start adbd\n\nservice surfacedual_agente /system/bin/app_process /system_ext/framework Agente --escuchar 4449\n    class main\n    user root\n    group root shell\n    disabled\n    seclabel u:r:surfacedual_agente:s0\n    setenv CLASSPATH /system_ext/framework/surfacedual_agente.dex\n\non property:sys.boot_completed=1\n    start surfacedual_agente\n\non post-fs-data\n    mkdir /data/misc/adb 02750 system shell\n    write /data/misc/adb/adb_keys ${ro.boot.qemu.adb.pubkey}\n    chown system shell /data/misc/adb/adb_keys\n    chmod 0640 /data/misc/adb/adb_keys\n' > /tmp/se/etc/init/surfacedual.rc
+  printf 'on early-init\n    setprop persist.sys.disable_rescue true\n    setprop ro.lmk.psi_partial_stall_ms 200\n    setprop service.sf.prime_shader_cache 0\n\non boot\n    setprop persist.traced.enable 0\n    stop traced_probes\n    stop traced\n    write /sys/power/wake_lock surfacedual\n    write /proc/sys/vm/swappiness 100\n    write /proc/sys/vm/page-cluster 0\n    setprop persist.settings.large_screen_opt.enabled true\n    setprop service.adb.listen_addrs vsock:5555\n    start adbd\n\nservice surfacedual_agente /system/bin/app_process /system_ext/framework Agente --escuchar 4449\n    class main\n    user root\n    group root shell\n    disabled\n    seclabel u:r:surfacedual_agente:s0\n    setenv CLASSPATH /system_ext/framework/surfacedual_agente.dex\n\non property:sys.boot_completed=1\n    start surfacedual_agente\n\non post-fs-data\n    mkdir /data/misc/adb 02750 system shell\n    write /data/misc/adb/adb_keys ${ro.boot.qemu.adb.pubkey}\n    chown system shell /data/misc/adb/adb_keys\n    chmod 0640 /data/misc/adb/adb_keys\n' > /tmp/se/etc/init/surfacedual.rc
+  # GWP_ASAN=1 (imagen de pruebas): GWP-ASan de bionic muestrea TODAS las asignaciones de este proceso (guarda páginas): el
+  # tombstone de una escritura fuera de límites / uso tras liberar dice quién fue, no solo quién liberó. Propiedades de
+  # libc (bionic gwp_asan_wrappers): sample_rate.<proceso>, process_sampling.<proceso>, max_allocs.<proceso>. Va antes del setfattr (sed -i recrea el archivo).
+  if [ "${GWP_ASAN:-0}" = 1 ]; then
+    G=libc.debug.gwp_asan; PROC=${GWP_PROC:-com.futuremark.dmandroid.application}
+    sed -i "/setprop service.sf.prime_shader_cache 0/a\    setprop $G.sample_rate.$PROC 1\n    setprop $G.process_sampling.$PROC 1\n    setprop $G.max_allocs.$PROC 1024" /tmp/se/etc/init/surfacedual.rc
+    grep -q "$G.sample_rate.$PROC 1" /tmp/se/etc/init/surfacedual.rc
+  fi
   setfattr -n security.selinux -v "$(getfattr --only-values -n security.selinux "$(ls /tmp/se/etc/init/*.rc | head -1)")" /tmp/se/etc/init/surfacedual.rc
   # Overlay propio del framework (RutaA/fase4/overlay: 120 Hz, Circle to Search; compilar antes con overlay/compilar.sh).
   # En system_ext y no en vendor: los RRO de product (el autogenerado del emulador) mandan sobre los de vendor y vaciaban

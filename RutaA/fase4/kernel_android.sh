@@ -76,6 +76,21 @@ for i in 1 2 3 4; do
   grep -E '^CONFIG_[A-Z0-9_]+=y' "$F/kernel_cfg/android-base.config" >> .config
   make olddefconfig >/dev/null
 done
+# Kernel sin depuración (menos tamaño y trabajo en cada evento). Va DESPUÉS del bucle, que reactiva PROFILING desde la base.
+# FTRACE se queda: sin él desaparecen TRACING/BPF_EVENTS/TRACE_GPU_MEM, que usa el bpfloader de Android. AUDIT/AUDITSYSCALL
+# se quedan (SELinux los necesita para los avc; AUDITSYSCALL es def_bool y no se puede apagar).
+./scripts/config --disable FUNCTION_TRACER --disable DYNAMIC_FTRACE --disable STACK_TRACER --disable KPROBES   --disable DYNAMIC_DEBUG --disable SCHED_DEBUG --disable PROFILING --disable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT   --disable DEBUG_INFO_BTF --enable DEBUG_INFO_NONE
+# HZ 100 (menos despertares con tic periódico; NO_HZ_IDLE ya lo apaga en reposo) y MGLRU (mejor reclamo bajo presión de RAM).
+./scripts/config --disable HZ_250 --enable HZ_100 --enable LRU_GEN --enable LRU_GEN_ENABLED
+# LZ4 para zram disponible (el algoritmo por defecto sigue siendo lzo-rle).
+./scripts/config --enable ZRAM_BACKEND_LZ4 --enable CRYPTO_LZ4
+make olddefconfig >/dev/null
+for c in HZ_100 LRU_GEN LRU_GEN_ENABLED ZRAM_BACKEND_LZ4 CRYPTO_LZ4 DEBUG_INFO_NONE BPF_EVENTS TRACE_GPU_MEM AUDIT; do
+  grep -qx "CONFIG_$c=y" .config || { echo "FALTA CONFIG_$c=y"; exit 1; }
+done
+for c in KPROBES DYNAMIC_DEBUG PROFILING FUNCTION_TRACER DEBUG_INFO_BTF; do
+  grep -qx "CONFIG_$c=y" .config && { echo "SOBRA CONFIG_$c"; exit 1; }
+done
 grep -qx 'CONFIG_SDSYNC=y' .config || { echo 'FALTA CONFIG_SDSYNC=y'; exit 1; }
 grep -qx 'CONFIG_ASHMEM=y' .config || { echo 'FALTA CONFIG_ASHMEM=y'; exit 1; }
 grep -qx 'CONFIG_SDPOLL_CPUIDLE=y' .config || { echo 'FALTA CONFIG_SDPOLL_CPUIDLE=y'; exit 1; }

@@ -5,6 +5,7 @@
 // Tipo 3 = tecla: dedo = código de tecla de Linux (KEY_*), x = 1 pulsada / 0 soltada (teclado uinput aparte).
 // Tipo 4 = pluma: dedo = estado (1 en rango, 2 contacto, 4 borrador, 8 botón lateral), x, y; presion = presión (bits
 //   0-15, 0..1024) | (inclinación X + 90) << 16 | (inclinación Y + 90) << 24.
+#include "../gralloc/comun.h"
 #include <android/log.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -80,6 +81,7 @@ int crearPluma(int ancho, int alto) {
 
 void servir() {
     char prop[PROP_VALUE_MAX] = {}; int ancho = 2880, alto = 1920, hz;
+    if (sdg::modoCpu()) { ancho = sdg::CPU_ANCHO; alto = sdg::CPU_ALTO; }   // como el composer; vendor.hyperv.pantalla manda
     __system_property_get("vendor.hyperv.pantalla", prop);
     sscanf(prop, "%dx%d@%d", &ancho, &alto, &hz);
     int tactil = crearTactil(ancho, alto), teclado = crearTeclado(), pluma = crearPluma(ancho, alto);

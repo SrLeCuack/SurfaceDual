@@ -53,9 +53,13 @@ public class Agente {
         if (a.length == 1 && a[0].equals("--ayudante")) { ayudante(); return; }
         if (a.length == 2 && a[0].equals("--tecla")) { System.out.println("tecla=" + tecla(Integer.parseInt(a[1]))); return; }   // prueba desde adb
         if (a.length == 1 && a[0].equals("--oir")) { oirUbicacion(); Thread.sleep(120000); return; }   // prueba desde adb: mirar logcat -s agente
+        if (a.length == 1 && a[0].equals("--vigilar")) { oirVentanas(); vigilarTareas(); Thread.sleep(3600000); return; }   // prueba desde adb: mirar logcat -s agente
         boolean servidor = a.length > 0 && a[0].equals("--escuchar");
         String host = servidor ? "" : (a.length > 0 ? a[0] : "10.0.3.2");
         int puerto = a.length > 1 ? Integer.parseInt(a[1]) : 4449;
+        // Puerto abierto ya (las conexiones esperan en la cola del sistema): el Visor no cae en su reintento mientras corren los sh de abajo (29/11).
+        java.net.ServerSocket pre = null;
+        if (servidor) try { pre = new java.net.ServerSocket(puerto); } catch (IOException e) { Log.w(TAG, "puerto: " + e.getMessage()); }   // si falla, el bucle de abajo reintenta
         try { String g = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(ASA)), StandardCharsets.US_ASCII).trim(); if (g.matches("off|[di],[0-9]{1,5},[0-9]{1,5}")) asa = g; }
         catch (IOException ignored) { }   // primera vez: aún no hay asa
         try { if (lectura()) lectura(false); } catch (Exception e) { Log.w(TAG, "lectura al arrancar", e); }   // murió con el modo puesto: nada se queda pegado
@@ -92,8 +96,18 @@ public class Agente {
         sh("appops set com.surfacedual.launcher ACCESS_RESTRICTED_SETTINGS default; s=$(settings get secure enabled_accessibility_services); "
                 + "case \"$s\" in *IslaAccesibilidad*) n=$(echo \"$s\" | tr ':' '\n' | grep -v IslaAccesibilidad | paste -sd: -); "
                 + "if [ -n \"$n\" ]; then settings put secure enabled_accessibility_services \"$n\"; else settings delete secure enabled_accessibility_services; settings put secure accessibility_enabled 0; fi;; esac");
+        // Modo compatible (vendor.sd.gpu_cpu=1, pantalla 1920x1280): densidad 213 = mismos dp que 2880x1920 a 320, y animaciones a la mitad
+        // (solo si estaban de fábrica; el modo lectura las pone a 0 y las restaura él). Fuera del modo se deshace lo puesto aquí.
+        try { sh("c=$(wm density | sed -n \"s/^Override density: //p\"); k=\"window_animation_scale transition_animation_scale animator_duration_scale\"; "
+                + "if [ \"$(getprop vendor.sd.gpu_cpu)\" = 1 ]; then [ \"$c\" = 213 ] || wm density 213; for s in $k; do case \"$(settings get global $s)\" in null|1|1.0) settings put global $s 0.5;; esac; done; "
+                + "else [ \"$c\" = 213 ] && wm density reset; for s in $k; do [ \"$(settings get global $s)\" = 0.5 ] && settings delete global $s; done; fi; true");
+        } catch (Exception e) { Log.w(TAG, "modo compatible", e); }
         sh("appops set com.surfacedual.launcher MANAGE_EXTERNAL_STORAGE allow; appwidget grantbind --package com.surfacedual.launcher --user 0; "
                 + "[ \"$(settings get secure surfacedual_tema)\" = null ] && { cmd uimode night yes; settings put secure surfacedual_tema 1; }");
+        // 29/11: en Android 17 "cmd appwidget" no tiene comandos (grantbind no hacía nada) y el widget de YouTube Music no salía solo: se concede por binder.
+        try { Object w = servicio("appwidget", "com.android.internal.appwidget.IAppWidgetService");
+            w.getClass().getMethod("setBindAppWidgetPermission", String.class, int.class, boolean.class).invoke(w, "com.surfacedual.launcher", 0, true);
+        } catch (Throwable e) { Log.w(TAG, "grantbind", e); }
         // Circle to Search (17/11): Android apaga los dos "assist" en cada arranque, y también DESPUÉS de boot_completed
         // (medido 17/11: puestos a 1 aquí, a los 30 s valían 0): se ponen ahora y otra vez a los 40 s. "panel circulo" los repone.
         Thread asistente = new Thread(() -> { try {
@@ -132,6 +146,7 @@ public class Agente {
         try { oirUbicacion(); } catch (Exception e) { Log.w(TAG, "ubicación", e); }
         try { oirPrivacidad(); } catch (Exception e) { Log.w(TAG, "privacidad", e); }
         try { oirVentanas(); } catch (Throwable e) { Log.w(TAG, "ventanas", e); }
+        try { vigilarTareas(); } catch (Throwable e) { Log.w(TAG, "vigilante", e); }
         try { oirGiro(); } catch (Throwable e) { Log.w(TAG, "giro", e); }
         alAyudante(null);   // el oyente del portapapeles de Android vive desde ya
         Thread d = new Thread(Agente::dividir);
@@ -142,7 +157,8 @@ public class Agente {
         t.start();
         if (servidor) {
             for (;;) {
-                try (java.net.ServerSocket ss = new java.net.ServerSocket(puerto)) {
+                try (java.net.ServerSocket ss = pre != null ? pre : new java.net.ServerSocket(puerto)) {
+                    pre = null;
                     for (;;) {
                         Socket s = ss.accept();
                         String gw = puertaEnlace(), ip = s.getInetAddress().getHostAddress();
@@ -847,6 +863,7 @@ public class Agente {
             try {
                 boolean barra = false;
                 String asa = "no";
+                java.util.HashSet<String> vis = new java.util.HashSet<>();
                 for (Object w : lista) {
                     if (campos == null) { Class<?> k = w.getClass(); campos = new java.lang.reflect.Field[] { k.getField("displayId"), k.getField("isVisible"), k.getField("name"), k.getField("bounds") }; }
                     if (campos[0].getInt(w) != 0) continue;
@@ -855,10 +872,12 @@ public class Agente {
                     if (r == null) continue;
                     // Oculta (pantalla completa) la barra sube fuera de la pantalla: [0,-48][2880,0] y NOT_VISIBLE (medido 17/11)
                     if (n.endsWith(" StatusBar")) { barra |= campos[1].getBoolean(w) && r.bottom > 0; continue; }
+                    if (campos[1].getBoolean(w)) vis.add(n);
                     if (!campos[1].getBoolean(w)) continue;
                     // El asa de WM Shell: ventana pequeña arriba en el centro (nombre medido con dumpsys input en la prueba)
                     else if (n.toLowerCase(java.util.Locale.ROOT).matches(".*(caption|app.?handle).*") && r.top < 100 && r.width() < 800) asa = r.left + "," + r.right;
                 }
+                ventanasVisibles = vis;
                 String b = barra ? "visible" : "oculta";
                 if (!b.equals(barraVista)) { barraVista = b; alLauncher("isla", "barra " + b); Log.i(TAG, "barra de estado " + b); }
                 if (!asa.equals(asaVista)) { asaVista = asa; alLauncher("isla", "manija " + asa); Log.i(TAG, "asa de Android " + asa); }
@@ -869,6 +888,71 @@ public class Agente {
         Log.i(TAG, "oyendo ventanas (barra de estado y asa de Android)");
     }
 
+
+    // Pantalla negra al encadenar actividades (3DMark, 29/11): dos transiciones OPEN del Shell se pisan y la hoja Task queda oculta en
+    // SurfaceFlinger aunque WM dé la actividad por visible; un TO_FRONT posterior lo arregla. Aquí: tras 600 ms sin cambios en la pila,
+    // si la tarea enfocada (pantalla completa) no tiene ninguna ventana visible en dos muestras, se trae otra vez al frente.
+    static volatile java.util.Set<String> ventanasVisibles = java.util.Collections.emptySet();
+    static final Object cerrojoVig = new Object();
+    static long vigEvento;   // instante (ms) del último aviso de la pila; 0 = nada pendiente
+    static Object vigOyente;
+    static long ahoraMs() { return System.nanoTime() / 1000000; }
+    static int entero(Object o, String m) throws Exception { return (Integer) o.getClass().getMethod(m).invoke(o); }
+
+    static void vigilarTareas() throws Exception {
+        Object atm = atm();
+        Class<?> ci = Class.forName("android.app.ITaskStackListener");
+        vigOyente = Class.forName("android.app.ITaskStackListener$Stub").getMethod("asInterface", IBinder.class).invoke(null, new Binder() {
+            @Override protected boolean onTransact(int c, Parcel d, Parcel r, int f) throws android.os.RemoteException {   // métodos oneway: cualquiera avisa
+                if (c > 0x00ffffff) return super.onTransact(c, d, r, f);   // INTERFACE/PING/DUMP: del sistema
+                synchronized (cerrojoVig) { vigEvento = ahoraMs(); cerrojoVig.notifyAll(); }
+                return true;
+            }
+        });
+        atm.getClass().getMethod("registerTaskStackListener", ci).invoke(atm, vigOyente);
+        Thread h = new Thread(() -> {
+            java.util.HashMap<Integer, Long> hechas = new java.util.HashMap<>();
+            for (;;) try {
+                long falta;
+                synchronized (cerrojoVig) { while (vigEvento == 0) cerrojoVig.wait(); falta = vigEvento + 600 - ahoraMs(); if (falta <= 0) vigEvento = 0; }   // vence y se consume en el mismo bloque: un aviso nuevo no se pierde
+                if (falta > 0) { Thread.sleep(falta); continue; }   // sigue habiendo cambios: de nuevo desde el último
+                reparar(atm, hechas);
+            } catch (InterruptedException e) { return; } catch (Throwable e) { Log.w(TAG, "vigilante: " + e); }
+        });
+        h.setDaemon(true);
+        h.start();
+        Log.i(TAG, "vigilante de pantalla negra activo");
+    }
+
+    /** Tarea enfocada: {taskId, paquete} si es de pantalla completa y normal (no inicio, recientes ni PiP); si no, null. */
+    static Object[] enfocada(Object atm) throws Exception {
+        Object ti = atm.getClass().getMethod("getFocusedRootTaskInfo").invoke(atm);
+        if (ti == null) return null;
+        Object w = ti.getClass().getField("configuration").get(ti);
+        w = w.getClass().getField("windowConfiguration").get(w);
+        if (entero(w, "getWindowingMode") != 1 /* FULLSCREEN: sin división, libres ni PiP */ || entero(w, "getActivityType") != 1 /* STANDARD */) return null;
+        android.content.ComponentName cn = (android.content.ComponentName) ti.getClass().getField("topActivity").get(ti);
+        return cn == null ? null : new Object[] { ti.getClass().getField("taskId").get(ti), cn.getPackageName() };
+    }
+
+    static void reparar(Object atm, java.util.HashMap<Integer, Long> hechas) throws Exception {
+        if (bloqueo) return;
+        Object[] t = enfocada(atm);
+        if (t == null) return;
+        int id = (Integer) t[0]; String pkg = (String) t[1];
+        Long ant = hechas.get(id);
+        if (ant != null && ahoraMs() - ant < 5000) return;   // un reintento por tarea cada 5 s
+        if (visible(pkg)) return;
+        Thread.sleep(300);
+        Object[] u = enfocada(atm);   // el foco cambió mientras tanto: no es esta tarea
+        if (u == null || (Integer) u[0] != id || visible(pkg)) return;
+        synchronized (cerrojoVig) { if (vigEvento != 0) return; }   // llegó otro cambio de la pila: la nueva ronda decide
+        hechas.put(id, ahoraMs());
+        int r = (int) atm.getClass().getMethod("startActivityFromRecents", int.class, android.os.Bundle.class).invoke(atm, id, null);
+        Log.w(TAG, "pantalla negra: " + pkg + " tarea " + id + " sin ventana visible, traída al frente -> " + r);
+    }
+
+    static boolean visible(String pkg) { for (String n : ventanasVisibles) if (n.contains(pkg)) return true; return false; }
     static void oirPrivacidad() throws Exception {
         Object ops = servicio("appops", "com.android.internal.app.IAppOpsService");
         java.lang.reflect.Method activa = ops.getClass().getMethod("isOperationActive", int.class, int.class, String.class);

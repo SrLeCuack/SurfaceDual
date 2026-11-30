@@ -9,12 +9,14 @@
 #undef interface   // winadapter.h la define como "struct" y rompe las cabeceras de libbinder_ndk
 #include <android/log.h>
 #include <cutils/native_handle.h>
+#include <atomic>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #define LOG_E(...) __android_log_print(ANDROID_LOG_ERROR, "gralloc.hyperv", __VA_ARGS__)
@@ -83,13 +85,24 @@ constexpr uint64_t USO_CPU_LEER = 0xf, USO_CPU_ESCRIBIR = 0xf0;
 // falla y SurfaceFlinger aborta al componerlo. Con uso de GPU se rechaza al reservar y al importar (error recuperable).
 // Si Mesa gana un formato o comun.h añade uno, el barrido PruebaImplDef.java (probar_impldef.sh) lo comprueba.
 constexpr bool gpuNoPuede(int fResuelto, uint64_t uso) { return fResuelto == 0x38 && (uso & USO_GPU); }
-// Tipo que reserva allocator.cpp para un formato ya resuelto y un uso (valido() exige el mismo): sin uso de GPU o BLOB,
-// memoria de CPU; YUV con GPU, T_YUV_GPU (textura RGBA + YUV); el resto, textura D3D12.
-constexpr Tipo tipoPara(int f, uint64_t uso) {
-    return f == 0x21 || !(uso & USO_GPU) ? T_MEMFD : (f == 0x32315659 || f == 0x23 || f == 0x11) ? T_YUV_GPU : T_D3D12_GPU;
+// Modo compatible (28/11, Snapdragon X2: la GPU por Hyper-V no termina el trabajo, WSL#42101): la sonda (hal/sonda) fija
+// vendor.sd.gpu_cpu=1 y todo búfer es memoria de CPU. Sin caché mientras la propiedad no exista (un proceso anterior a la sonda reintenta).
+inline bool modoCpu() {
+    static std::atomic<int> c{-1};
+    if (c >= 0) return c;
+    char v[PROP_VALUE_MAX] = {};
+    if (__system_property_get("vendor.sd.gpu_cpu", v) <= 0) return false;
+    return c = v[0] == '1';
+}
+// Pantalla del modo compatible (29/11): llvmpipe dibuja a CPU; 1920x1280 = 2,46 MP contra 5,5 MP de 2880x1920. El Visor escala a pantalla completa.
+constexpr int CPU_ANCHO = 1920, CPU_ALTO = 1280;
+// Tipo que reserva allocator.cpp para un formato ya resuelto y un uso (valido() exige el mismo): sin uso de GPU, BLOB o modo
+// compatible (cpu), memoria de CPU; YUV con GPU, T_YUV_GPU (textura RGBA + YUV); el resto, textura D3D12.
+constexpr Tipo tipoPara(int f, uint64_t uso, bool cpu = false) {
+    return cpu || f == 0x21 || !(uso & USO_GPU) ? T_MEMFD : (f == 0x32315659 || f == 0x23 || f == 0x11) ? T_YUV_GPU : T_D3D12_GPU;
 }
 static_assert(tipoPara(1, 1 << 8) == T_D3D12_GPU && tipoPara(0x23, 1 << 8) == T_YUV_GPU && tipoPara(0x23, 0x33) == T_MEMFD &&
-              tipoPara(0x21, 1 << 8) == T_MEMFD);
+              tipoPara(0x21, 1 << 8) == T_MEMFD && tipoPara(1, 1 << 8, true) == T_MEMFD && tipoPara(0x23, 1 << 8, true) == T_MEMFD);
 inline int alinear(int x, int a) { return (x + a - 1) / a * a; }
 
 // Planos YUV (bytes desde el inicio del memfd). YV12 según su definición en graphics.h: stride de Y alineado a 16,
@@ -149,7 +162,7 @@ inline const native_handle_t *valido(const native_handle_t *h) {
     }
     // El tipo y la clase real de cada fd deben ser los que daría allocator.cpp: un memfd que dice ser textura (o con uso de GPU)
     // llegaría a Mesa en SurfaceFlinger, fallaría y SurfaceFlinger abortaría (reinicio de Android por una app).
-    if (t != tipoPara(f, largo(h, I_USO_LO))) return nullptr;
+    if (t != tipoPara(f, largo(h, I_USO_LO), modoCpu())) return nullptr;
     if ((t == T_D3D12_GPU || t == T_YUV_GPU) && !esFdTextura(h->data[F_RECURSO])) return nullptr;
     if ((t == T_MEMFD || t == T_YUV_GPU) && (tam < minimo || !esFdCpu(h->data[h->numFds - 1], minimo))) return nullptr;
     return h;   // textura D3D12: su tamaño lo da el recurso

@@ -54,15 +54,19 @@ bool planear(const BufferDescriptorInfo &d, Plan *p) {
     if (!p->f || sdg::gpuNoPuede(fmt, uso) || d.width <= 0 || d.height <= 0 || d.layerCount != 1 || d.width > 16384 || d.height > 16384) return false;
     if (fmt == 0x21) {   // BLOB: ancho = bytes
         if (d.height != 1) return false;
-        *p = {p->f, sdg::tipoPara(fmt, uso), d.width, (uint64_t)d.width};
+        *p = {p->f, sdg::tipoPara(fmt, uso, sdg::modoCpu()), d.width, (uint64_t)d.width};
         return true;
     }
     p->stride = sdg::alinear(d.width, 16);
     p->tam = (uint64_t)p->stride * d.height * p->f->bpp;
-    p->tipo = sdg::tipoPara(fmt, uso);
+    p->tipo = sdg::tipoPara(fmt, uso, sdg::modoCpu());
     if (sdg::Yuv y; sdg::yuv(fmt, p->stride, d.height, &y)) p->tam = y.tam;   // tam = el memfd YUV
     return true;
 }
+
+// Bit de uso de vendor (BufferUsage VENDOR_MASK) que dozen añade a las swapchains SRGB (dzn_GetSwapchainGrallocUsage2ANDROID,
+// RutaA/fase1b/parches/dzn_android_native_buffer.patch): solo esos búferes llevan la lista de casts SRGB.
+constexpr uint64_t USO_SRGB_CAST = 1ull << 29;   // no chocar con USO_SD_VIDEO (1<<28, composer.cpp/codec2.cpp)
 
 // Textura D3D12 compartida (fd de dxg).
 int crearTextura(const BufferDescriptorInfo &d, Plan *p) {
@@ -77,7 +81,24 @@ int crearTextura(const BufferDescriptorInfo &d, Plan *p) {
     // el lock de CPU lo resuelve el mapper copiando por GPU.
     ID3D12Resource *r = nullptr;
     D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 0, 0};
-    HRESULT hr = dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&r));
+    // Swapchain SRGB de dozen: el recurso sigue siendo UNORM (Mesa d3d12 lo abre igual) pero con la vista SRGB permitida
+    // (relaxed format casting). Solo con el bit USO_SRGB_CAST: el resto de búferes se crea como siempre.
+    HRESULT hr = E_FAIL;
+    DXGI_FORMAT srgb = rd.Format == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB :
+                       rd.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_UNKNOWN;
+    static const bool relajado = [dev] {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS12 o = {};
+        return SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &o, sizeof o)) && o.RelaxedFormatCastingSupported;
+    }();
+    ID3D12Device10 *dev10 = nullptr;
+    if (srgb != DXGI_FORMAT_UNKNOWN && (static_cast<uint64_t>(d.usage) & USO_SRGB_CAST) && p->tipo != sdg::T_YUV_GPU && relajado && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dev10)))) {
+        D3D12_RESOURCE_DESC1 rd1 = {rd.Dimension, rd.Alignment, rd.Width, rd.Height, rd.DepthOrArraySize, rd.MipLevels, rd.Format,
+                                    rd.SampleDesc, rd.Layout, rd.Flags, {}};
+        hr = dev10->CreateCommittedResource3(&hp, D3D12_HEAP_FLAG_SHARED, &rd1, D3D12_BARRIER_LAYOUT_COMMON, nullptr, nullptr, 1, &srgb,
+                                             IID_PPV_ARGS(&r));
+        dev10->Release();
+    }
+    if (FAILED(hr)) hr = dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&r));
     p->tipo = sdg::T_D3D12_GPU;
     if (FAILED(hr)) { LOG_E("CreateCommittedResource %dx%d fmt %d: 0x%08x", d.width, d.height, (int)p->f->dxgi, (unsigned)hr); return -1; }
     HANDLE h = nullptr;
@@ -109,12 +130,13 @@ Reserva reserva;
 
 int crearFd(const BufferDescriptorInfo &d, Plan *p) { return p->tipo == sdg::T_MEMFD ? memoriaCpu("gralloc", p->tam) : crearTextura(d, p); }
 uint64_t idClave(const BufferDescriptorInfo &d, const Plan &p) {
-    return p.tipo == sdg::T_MEMFD ? (p.tam << 2 | 1) : ((uint64_t)d.width << 40 | (uint64_t)d.height << 16 | (uint64_t)p.f->dxgi << 2 | 2);
+    // El bit 63 separa las texturas con cast SRGB: la reserva anticipada no puede dar una sin él a quien lo pide.
+    return p.tipo == sdg::T_MEMFD ? (p.tam << 2 | 1) : ((uint64_t)d.width << 40 | (uint64_t)d.height << 16 | (uint64_t)p.f->dxgi << 2 | 2 |
+                                                        (static_cast<uint64_t>(d.usage) & USO_SRGB_CAST ? 1ull << 63 : 0));
 }
 bool mismaClave(const BufferDescriptorInfo &d, const Plan &p) {
     const Reserva &r = reserva;
-    return r.valida && r.p.tipo == p.tipo && (p.tipo == sdg::T_MEMFD ? r.p.tam == p.tam : r.d.width == d.width && r.d.height == d.height &&
-           r.p.f->dxgi == p.f->dxgi);
+    return r.valida && r.p.tipo == p.tipo && r.id == idClave(d, p);   // la misma clave que el aprendizaje: incluye el cast SRGB
 }
 // Crea de una en una hasta el objetivo; 2 s sin peticiones, las libera y recuerda el tamaño de la ráfaga.
 void hiloReserva() {

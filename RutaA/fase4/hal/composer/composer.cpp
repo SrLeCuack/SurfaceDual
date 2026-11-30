@@ -96,7 +96,71 @@ static Rect cajaDano(const uint32_t k[4], Rect r) {
         return {(int32_t)k[0],(int32_t)k[1],(int32_t)(k[2]-k[0]),(int32_t)(k[3]-k[1])};
     return r;
 }
+// Modo compatible: copia a dst (imagen de w px de ancho, 4 B/px) lo que cambió en r respecto de src y da su caja (vacía si nada).
+// nueva: dst sin contenido, todo r cuenta como cambiado. Hace en CPU lo que diff.hlsl en la GPU.
+// filas (opcional, indexada por y): por cada fila cambiada, {x0,x1} inclusivos, para enviar solo franjas (bandasDe).
+static Rect copiarDistinto(const uint8_t* src, size_t pitch, uint8_t* dst, int w, Rect r, bool nueva, std::pair<int,int>* filas=nullptr) {
+    int x0=r.w, x1=-1, y0=-1, y1=-1;
+    for (int y=r.y;y<r.y+r.h;y++) {
+        auto a=reinterpret_cast<const uint32_t*>(src+(size_t)y*pitch)+r.x; auto b=reinterpret_cast<uint32_t*>(dst)+(size_t)y*w+r.x;
+        int i=0, j=r.w-1;
+        if (!nueva) { if (!memcmp(a,b,(size_t)r.w*4)) continue; while (a[i]==b[i]) i++; while (a[j]==b[j]) j--; }
+        memcpy(b+i,a+i,(size_t)(j-i+1)*4);
+        x0=std::min(x0,i); x1=std::max(x1,j); if (y0<0) y0=y; y1=y;
+        if (filas) filas[y]={r.x+i,r.x+j};
+    }
+    return y0<0 ? Rect{} : Rect{r.x+x0,y0,x1-x0+1,y1-y0+1};
+}
+// Franjas de filas cambiadas dentro de r (29/11): un reloj arriba y la barra de abajo ya no mandan la pantalla entera (22 MB).
+// Une franjas a menos de 8 filas; si salen más de 16 o no ahorran el 25 %, devuelve r tal cual. shortcut: x por franja = unión de sus filas.
+static std::vector<Rect> bandasDe(const std::pair<int,int>* filas, Rect r) {
+    std::vector<Rect> b; int64_t bytes=0;
+    for (int y=r.y;y<r.y+r.h;y++) {
+        if (filas[y].second<0) continue;
+        if (!b.empty() && y-(b.back().y+b.back().h)<8) { Rect& k=b.back(); int x1=std::max(k.x+k.w,filas[y].second+1); k.x=std::min(k.x,filas[y].first); k.w=x1-k.x; k.h=y+1-k.y; }
+        else b.push_back({filas[y].first,y,filas[y].second-filas[y].first+1,1});
+    }
+    for (auto& k:b) bytes+=(int64_t)k.w*k.h;
+    if (b.empty() || b.size()>16 || bytes*4>(int64_t)r.w*r.h*3) return {r};
+    return b;
+}
+// Mapa de tiles de diff.hlsl (1 bit por tile de 16x16, relativo al origen de r) a {x0,x1} por fila absoluta, para bandasDe.
+// shortcut: cada fila de tiles da un solo tramo (min..max); dos cajas a la misma altura salen como una banda ancha.
+static void filasDeTiles(const uint32_t* bits, Rect r, std::pair<int,int>* filas) {
+    int tw=(r.w+15)/16, th=(r.h+15)/16;
+    for (int ty=0;ty<th;ty++) {
+        int a=-1, b=-1;
+        for (int tx=0;tx<tw;tx++) { uint32_t t=(uint32_t)ty*tw+tx; if (bits[t>>5]>>(t&31)&1) { if (a<0) a=tx; b=tx; } }
+        if (a<0) continue;
+        int x0=r.x+a*16, x1=std::min(r.x+r.w,r.x+(b+1)*16)-1;
+        for (int y=r.y+ty*16;y<std::min(r.y+r.h,r.y+(ty+1)*16);y++) filas[y]={std::min(filas[y].first,x0),std::max(filas[y].second,x1)};
+    }
+}
+// Lectura GPU de varias cajas en un solo READBACK: cada una con su fila de 256 B y su inicio alineado a 512 B.
+static uint64_t offsetsRb(const std::vector<Rect>& l, std::vector<uint64_t>* o=nullptr) {
+    uint64_t t=0;
+    for (auto& k:l) { if (o) o->push_back(t); t+=((((uint64_t)k.w*4+255)&~255ull)*k.h+511)&~511ull; }
+    return t;
+}
 static void comprobarBloque() {
+    {   uint32_t bits[1]={1u|1u<<(2*4+3)};   // r 64x40: tw=4, tiles (0,0) y (tx=3,ty=2): esquinas opuestas
+        std::pair<int,int> f[40]; for (auto& e:f) e={1<<30,-1};
+        filasDeTiles(bits,{0,0,64,40},f);
+        auto b=bandasDe(f,{0,0,64,40});
+        assert(b.size()==2 && b[0].x==0 && b[0].y==0 && b[0].w==16 && b[0].h==16 && b[1].x==48 && b[1].y==32 && b[1].w==16 && b[1].h==8);
+        std::vector<Rect> l={{0,0,16,16},{48,32,16,8}}; std::vector<uint64_t> o; uint64_t tot=offsetsRb(l,&o);
+        assert(o.size()==2 && o[0]==0 && o[1]==4096 && tot==4096+2048); }
+    {   std::pair<int,int> f[40]; for (auto& e:f) e={1<<30,-1};
+        f[2]={5,9}; f[3]={4,6}; f[30]={0,3};
+        auto b=bandasDe(f,{0,0,100,40}); assert(b.size()==2 && b[0].y==2 && b[0].h==2 && b[0].x==4 && b[0].w==6 && b[1].y==30 && b[1].w==4);
+        for (int y=0;y<35;y++) f[y]={0,99};
+        b=bandasDe(f,{0,0,100,40}); assert(b.size()==1 && b[0].h==40); }   // no ahorra: r entero
+    {   uint32_t o[4*3]={}, d[4*3]={}; auto S=(const uint8_t*)o; auto D=(uint8_t*)d;
+        Rect a=copiarDistinto(S,16,D,4,{0,0,4,3},true); assert(a.w==4 && a.h==3);
+        o[1*4+2]=7; o[2*4+0]=9; a=copiarDistinto(S,16,D,4,{0,0,4,3},false);
+        assert(a.x==0 && a.y==1 && a.w==3 && a.h==2 && d[6]==7 && d[8]==9);
+        assert(!copiarDistinto(S,16,D,4,{0,0,4,3},false).w);
+        o[1*4+1]=5; a=copiarDistinto(S,16,D,4,{2,0,2,3},false); assert(!a.w && d[5]==0); }   // fuera de r no se toca
     {   const uint32_t nada[4]={~0u,~0u,0,0}, bien[4]={16,0,32,16}, fuera[4]={16,0,4000,16}, rara[4]={5,5,5,9};
         Rect r={0,0,2880,1920}, a=cajaDano(nada,r), b=cajaDano(bien,r), c=cajaDano(fuera,r), e=cajaDano(rara,r);
         assert(!a.w && b.x==16 && b.w==16 && b.h==16 && c.w==2880 && e.h==1920); }
@@ -124,15 +188,20 @@ static void comprobarBloque() {
 struct VistaCapa { int64_t id=0; bool device=false, video=false, lista=false; Rect marco; float recorte[4]={}; int transform=0, z=0; float alfa=1; int ancho=0, alto=0; };
 // Una sola capa de vídeo, sin girar, opaca, dentro de pantalla, con algo más en CLIENT y nada debajo que la toque (lo de
 // debajo iría al client target, que el Visor pinta ENCIMA del vídeo). Si no, 0 = todo CLIENT, como antes.
-static int64_t elegirVideo(const std::vector<VistaCapa>& v, int w, int h) {
+// Si rechaza, deja en *porque el motivo (el composer lo registra al cambiar: sin él no se sabe por qué un vídeo cae a CLIENT).
+static int64_t elegirVideo(const std::vector<VistaCapa>& v, int w, int h, const char** porque=nullptr) {
+    auto no=[&](const char* m) { if (porque) *porque=m; return (int64_t)0; };
     const VistaCapa* e=nullptr;
-    for (auto& c:v) if (c.video && c.device) { if (e) return 0; e=&c; }
-    if (!e || !e->lista || v.size()<2 || e->transform || e->alfa<1.0f || e->ancho<=0 || e->alto<=0 || e->ancho%4 || e->alto%4 ||
-        (int64_t)e->ancho*e->alto>(int64_t)w*h) return 0;
+    for (auto& c:v) if (c.video && c.device) { if (e) return no("dos capas de vídeo"); e=&c; }
+    if (!e) return no("sin capa de vídeo DEVICE");
+    if (!e->lista) return no("búfer de vídeo sin textura");
+    if (v.size()<2) return no("vídeo solo: sin interfaz encima el Visor pintaría el client target viejo sobre él");
+    if (e->transform || e->alfa<1.0f) return no("vídeo girado o translúcido");
+    if (e->ancho<=0 || e->alto<=0 || e->ancho%4 || e->alto%4 || (int64_t)e->ancho*e->alto>(int64_t)w*h) return no("tamaño del búfer (BC1 pide múltiplos de 4)");
     const Rect& m=e->marco; const float* k=e->recorte;
-    if (m.w<=0 || m.h<=0 || m.x<0 || m.y<0 || m.x+m.w>w || m.y+m.h>h) return 0;
-    if (!(k[0]>=0 && k[1]>=0 && k[2]>k[0] && k[3]>k[1] && k[2]<=e->ancho && k[3]<=e->alto)) return 0;
-    for (auto& c:v) if (&c!=e && c.z<=e->z && toca(c.marco,m)) return 0;
+    if (m.w<=0 || m.h<=0 || m.x<0 || m.y<0 || m.x+m.w>w || m.y+m.h>h) return no("destino fuera de pantalla");
+    if (!(k[0]>=0 && k[1]>=0 && k[2]>k[0] && k[3]>k[1] && k[2]<=e->ancho && k[3]<=e->alto)) return no("recorte inválido");
+    for (auto& c:v) if (&c!=e && c.z<=e->z && toca(c.marco,m)) return no("hay una capa debajo que toca el vídeo");
     return e->id;
 }
 static void comprobarVideo() {
@@ -142,6 +211,7 @@ static void comprobarVideo() {
     std::vector<VistaCapa> v={vid,app};
     assert(elegirVideo(v,2880,1920)==7);
     assert(elegirVideo({vid},2880,1920)==0);                       // sin interfaz encima: nada que ganar
+    { const char* p=nullptr; assert(elegirVideo({vid},2880,1920,&p)==0 && p && strstr(p,"solo")); }
     auto u=v; u[1].z=10; assert(elegirVideo(u,2880,1920)==0);       // algo debajo que lo toca
     u=v; u[1].z=10; u[1].marco={0,1500,100,100}; assert(elegirVideo(u,2880,1920)==7);   // debajo pero sin tocarlo
     u=v; u.push_back(vid); u[2].id=9; assert(elegirVideo(u,2880,1920)==0);   // dos vídeos
@@ -160,7 +230,9 @@ template<class T> struct Com {
     Com()=default; Com(const Com&)=delete; Com& operator=(const Com&)=delete;
     T* operator->() const { return p; }
 };
-struct Slot { Com<ID3D12Resource> textura; uint64_t id=0, uso=0; int ancho=0, alto=0; };
+// Modo compatible (vendor.sd.gpu_cpu=1): el client target es un dma-buf de CPU mapeado; el trabajo que lo copia conserva el mapa.
+struct Mapa { void* p=nullptr; size_t tam=0, pitch=0; ~Mapa() { if (p) munmap(p,tam); } };
+struct Slot { Com<ID3D12Resource> textura; std::shared_ptr<Mapa> mapa; uint64_t id=0, uso=0; int ancho=0, alto=0; };
 // Estado por capa que manda SurfaceFlinger; solo los búferes de vídeo (USO_SD_VIDEO) se abren como textura.
 struct Capa {
     Composition tipo=Composition::INVALID;   // la que pide SurfaceFlinger (o la aceptada tras validate)
@@ -183,6 +255,8 @@ static inline uint32_t deltaUs(int64_t t0, int64_t t1) {
     return t1 > t0 ? (uint32_t)((t1 - t0) / 1000) : 0;
 }
 
+// Resultado de las autopruebas del diff en la GPU, en cada línea de tiempos (el logcat se rueda y las INFO del arranque se pierden).
+static std::atomic<const char*> estadoDiff{"sin_probar"};
 struct Estadisticas {
     std::mutex smx;
     uint32_t tAcquire[120]={}, tGpu[120]={}, tMemcpy[120]={};
@@ -205,8 +279,8 @@ struct Estadisticas {
             calc(tEnvio, nEnvio, medEnv, p95Env);
             calc(tListo, nListo, medLst, p95Lst);
             __android_log_print(ANDROID_LOG_INFO, "hwc.hyperv",
-                "%s tiempos 120c (ms) [media/p95]: acquire=%.2f/%.2f gpu=%.2f/%.2f memcpy=%.2f/%.2f envio=%.2f/%.2f listo=%.2f/%.2f enviados=%d",
-                origen, medAcq, p95Acq, medGpu, p95Gpu, medCpy, p95Cpy, medEnv, p95Env, medLst, p95Lst, nEnvio);   // enviados < 120: el Visor recibió cuadros juntados
+                "%s tiempos 120c (ms) [media/p95]: acquire=%.2f/%.2f gpu=%.2f/%.2f memcpy=%.2f/%.2f envio=%.2f/%.2f listo=%.2f/%.2f enviados=%d diff=%s",
+                origen, medAcq, p95Acq, medGpu, p95Gpu, medCpy, p95Cpy, medEnv, p95Env, medLst, p95Lst, nEnvio, estadoDiff.load());   // enviados < 120: el Visor recibió cuadros juntados
             nCopia = nEnvio = nListo = 0;
         }
     }
@@ -234,6 +308,7 @@ private:
 struct Trabajo {
     uint64_t id = 0;
     ID3D12Resource* tex = nullptr;
+    std::shared_ptr<Mapa> mapa;   // modo compatible: en vez de tex
     ndk::ScopedFileDescriptor acquire;
     Rect dano;
     int evento = -1;   // eventfd de la fence de present (sdsync): se escribe al terminar la copia
@@ -255,7 +330,7 @@ struct Trabajo {
         if (this != &o) {
             if (tex) tex->Release();
             if (video) video->Release();
-            id = o.id; tex = o.tex; acquire = std::move(o.acquire);
+            id = o.id; tex = o.tex; mapa = std::move(o.mapa); acquire = std::move(o.acquire);
             dano = o.dano; evento = o.evento; sincronico = o.sincronico;
             info = o.info; video = o.video; idVideo = o.idVideo; acqVideo = std::move(o.acqVideo);
             o.tex = nullptr; o.video = nullptr;
@@ -267,7 +342,11 @@ struct Trabajo {
 };
 
 class Cliente final : public BnComposerClient {
-    int w=2880,h=1920,period=8333333;
+    int w=2880,h=1920;
+    // Configuraciones de pantalla (29/11): 0 = la del panel (120 Hz), 1 = 60 Hz, 2 = 48 Hz, mismo grupo (cambio sin corte).
+    // period = la activa; SurfaceFlinger elige según el contenido (vídeo 24/30/60, lectura quieta con su idle timer).
+    std::atomic<int> period{8333333}, activa{0}; int periodos[3]={8333333,0,0}, nConfigs=1;
+    std::atomic<int> cambioId{-1}; std::atomic<int64_t> cambioEn{0};   // cambio de config aplazado a desiredTimeNanos (lo aplica generarVsync)
     std::mutex mx, vmx, imagenMx;
     std::condition_variable vcv;
     std::atomic<bool> parar{false};
@@ -282,11 +361,21 @@ class Cliente final : public BnComposerClient {
     int64_t ultimoDano=0;
     uint32_t copiasPendientes=0;
     Com<ID3D12Resource> imagenGpu;
+    // Modo compatible: la imagen del Visor y el bloque a enviar viven en CPU (no hay GPU que los guarde).
+    const bool cpu=sdg::modoCpu();
+    std::vector<uint8_t> imagenCpu, rbCpu;
+    std::vector<std::pair<int,int>> spansCpu, spanTmp;   // filas cambiadas pendientes (bajo mx) y borrador del trabajador (bajo imagenMx)
+    bool spansTodo=false;                                 // pendiente se puso a completa() sin filas: enviar el rectángulo entero
+    void todoPendiente() { pendiente=completa(); spansTodo=true; }   // bajo mx
     bool hayImagen=false;
     std::map<int64_t,Capa> capas;
     int64_t siguienteCapa=1;
     // Capa de vídeo DEVICE (bajo mx salvo los atómicos). videoElegida: la que dio validate; 0 = todo CLIENT.
     int64_t videoElegida=0;
+    // Cuadro quieto con vídeo (29/11): si SurfaceFlinger reutiliza el client target (mismo búfer del último present, que sigue retenido
+    // hasta el present siguiente: uno nuevo cae en otro slot), no hay nada que comparar ni copiar ni comprimir.
+    int32_t slotPresentado=-1; uint64_t idPresentado=0;
+    std::atomic<bool> uiQuietaProp{true};   // setprop debug.sd.hwc.ui_quieta 0 = como antes (A/B)
     bool matrizColor=false;   // SurfaceFlinger pidió una matriz de color (p. ej. modo lectura o daltonismo)
     std::atomic<bool> visorV4{false}, capaVideoProp{true}, videoRoto{false};
     uint64_t ultimoVideoId=0;   // búfer que ya tiene el Visor (0 = mandar el siguiente aunque no cambie)
@@ -310,6 +399,7 @@ class Cliente final : public BnComposerClient {
     Com<ID3D12PipelineState> psoDiff;
     Com<ID3D12DescriptorHeap> srvDiff;
     Com<ID3D12Resource> cajaGpu, cajaSubida, cajaLectura;
+    std::vector<std::pair<int,int>> filasTmp;   // borrador de diff() (bajo imagenMx)
     bool diffRoto=false;   // el driver no lo admite: se copia sin comparar (todo cuenta como daño, como antes)
     // Una pasada (diffcopia.hlsl): el diff escribe lo distinto en imagenGpu, sin la copia de pantalla entera.
     // setprop debug.sd.hwc.una_pasada 0 vuelve a diff + CopyTextureRegion (A/B en caliente).
@@ -365,13 +455,15 @@ class Cliente final : public BnComposerClient {
         D3D12_RESOURCE_BARRIER b={}; b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         b.Transition={x,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,antes,despues}; return b;
     }
+    // Caja {minX,minY,maxX,maxY} (16 B) + mapa de tiles de la pantalla entera (1 bit por tile de 16x16).
+    uint32_t tamCaja() const { return 16+4*((uint32_t)(((w+15)/16)*((h+15)/16)+31)/32); }
     bool prepararDiff(ID3D12Device* d, ID3D12Resource* tex) {
         if (diffRoto) return false;
         if (!psoDiff.p) {
             diffRoto=true;   // hasta que todo se cree bien
             auto bufer=[&](D3D12_HEAP_TYPE tipo, D3D12_RESOURCE_STATES estado, Com<ID3D12Resource>& x) {
                 D3D12_HEAP_PROPERTIES heap={}; heap.Type=tipo;
-                D3D12_RESOURCE_DESC b={}; b.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; b.Width=16; b.Height=1;
+                D3D12_RESOURCE_DESC b={}; b.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER; b.Width=tamCaja(); b.Height=1;
                 b.DepthOrArraySize=1; b.MipLevels=1; b.SampleDesc.Count=1; b.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
                 if (tipo==D3D12_HEAP_TYPE_DEFAULT) b.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
                 return SUCCEEDED(d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&b,estado,nullptr,IID_PPV_ARGS(&x.p)));
@@ -389,10 +481,11 @@ class Cliente final : public BnComposerClient {
                 bufer(D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST,cajaLectura) &&
                 bufer(D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST,cajaGpu) &&
                 SUCCEEDED(cajaSubida->Map(0,nullptr,(void**)&inicial));
-            if (!listo) { HLOG("diff no disponible: cada cuadro cuenta como pantalla entera"); return false; }
-            inicial[0]=inicial[1]=~0u; inicial[2]=inicial[3]=0;   // queda mapeado (UPLOAD)
+            if (!listo) { estadoDiff="no_disponible"; HLOG("diff no disponible: cada cuadro cuenta como pantalla entera"); return false; }
+            memset(inicial,0,tamCaja()); inicial[0]=inicial[1]=~0u;   // queda mapeado (UPLOAD); el mapa de tiles parte en cero
             diffRoto=!probarDiff(d,false);
-            if (diffRoto) { HLOG("diff: la autoprueba en la GPU falló; cada cuadro cuenta como pantalla entera"); return false; }
+            if (diffRoto) { estadoDiff="autoprueba_fallo"; HLOG("diff: la autoprueba en la GPU falló; cada cuadro cuenta como pantalla entera"); return false; }
+            estadoDiff="tiles";
             if (cargaTipada(d)) {
                 bool listo=SUCCEEDED(d->CreateRootSignature(0,diffcopia_root_signature,sizeof diffcopia_root_signature,IID_PPV_ARGS(&raizCopia.p)));
                 if (listo) {
@@ -401,6 +494,7 @@ class Cliente final : public BnComposerClient {
                 }
                 unaPasada=listo && probarDiff(d,true);
             }
+            if (unaPasada) estadoDiff="tiles_una_pasada";
             __android_log_print(ANDROID_LOG_INFO,"hwc.hyperv","diff en una pasada: %s",unaPasada ? "sí" : "no (diff + copia)");
         }
         return true;
@@ -413,7 +507,8 @@ class Cliente final : public BnComposerClient {
     }
     // Compara nuevo con viejo en r (si copiar, copia después r de nuevo a viejo en la misma lista) y da la caja distinta.
     // unaPasadaGpu: diffcopia.hlsl escribe lo distinto en viejo (UAV) en el mismo dispatch; copiar no se usa.
-    bool diff(ID3D12Resource* nuevo, ID3D12Resource* viejo, Rect r, bool copiar, Rect& dano, bool unaPasadaGpu=false) {
+    bool diff(ID3D12Resource* nuevo, ID3D12Resource* viejo, Rect r, bool copiar, Rect& dano, bool unaPasadaGpu=false, std::vector<Rect>* cajas=nullptr) {
+        uint32_t nb=std::min(tamCaja(),16+4*((uint32_t)(((r.w+15)/16)*((r.h+15)/16)+31)/32));   // solo el mapa de r
         auto d=sdg::dispositivo();
         D3D12_SHADER_RESOURCE_VIEW_DESC s={}; s.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         s.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D; s.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -430,7 +525,7 @@ class Cliente final : public BnComposerClient {
         constexpr auto C=D3D12_RESOURCE_STATE_COMMON, L=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             O=D3D12_RESOURCE_STATE_COPY_SOURCE, DST=D3D12_RESOURCE_STATE_COPY_DEST, U=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         auto V=unaPasadaGpu ? U : L;   // estado de viejo durante el dispatch
-        lista->CopyBufferRegion(cajaGpu.p,0,cajaSubida.p,0,16);
+        lista->CopyBufferRegion(cajaGpu.p,0,cajaSubida.p,0,nb);
         D3D12_RESOURCE_BARRIER a[]={transicion(nuevo,C,L),transicion(viejo,C,V),transicion(cajaGpu.p,DST,U)};
         lista->ResourceBarrier(3,a);
         ID3D12DescriptorHeap* heaps[]={srvDiff.p}; lista->SetDescriptorHeaps(1,heaps);
@@ -452,14 +547,18 @@ class Cliente final : public BnComposerClient {
             D3D12_RESOURCE_BARRIER c[]={transicion(nuevo,O,C),transicion(viejo,DST,C)};
             lista->ResourceBarrier(2,c);
         }
-        lista->CopyBufferRegion(cajaLectura.p,0,cajaGpu.p,0,16);
+        lista->CopyBufferRegion(cajaLectura.p,0,cajaGpu.p,0,nb);
         D3D12_RESOURCE_BARRIER e=transicion(cajaGpu.p,O,DST); lista->ResourceBarrier(1,&e);
         if (FAILED(lista->Close())) return false;
         ID3D12CommandList* comandos[]={lista.p}; cola->ExecuteCommandLists(1,comandos);
         if (!esperarGpu()) return false;
-        uint32_t* k=nullptr; D3D12_RANGE rango={0,16}, nada={0,0};
+        uint32_t* k=nullptr; D3D12_RANGE rango={0,nb}, nada={0,0};
         if (FAILED(cajaLectura->Map(0,&rango,(void**)&k))) return false;
         dano=cajaDano(k,r);
+        if (cajas) {   // varias cajas del mapa de tiles; sin mapa (diff sin él) bandasDe devuelve la envolvente
+            cajas->clear();
+            if (dano.w && dano.h) { filasTmp.assign(r.y+r.h,{1<<30,-1}); filasDeTiles(k+4,r,filasTmp.data()); *cajas=bandasDe(filasTmp.data(),dano); }
+        }
         cajaLectura->Unmap(0,&nada);
         return true;
     }
@@ -480,10 +579,12 @@ class Cliente final : public BnComposerClient {
         if (FAILED(d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&t,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&viejo.p))) ||
             FAILED(d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&t,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&nuevo.p)))) return false;
         // x=-2: degradado con los 256 valores en cada canal (el píxel i vale i%256): una pasada debe dejarlos exactos.
-        struct Caso { int x,y; Rect esperado; } casos[]={{17,5,{16,0,16,16}},{63,39,{48,32,16,8}},{0,0,{0,0,16,16}},{-1,0,{}},{-2,0,{0,0,AN,AL}}};
+        // x2>=0: segundo píxel (esquinas opuestas: dos cajas, no una); nCajas: cuántas cajas debe dar diff() (-1 = no se comprueba).
+        struct Caso { int x,y; Rect esperado; int x2=-1,y2=0,nCajas=-1; } casos[]={{17,5,{16,0,16,16},-1,0,1},{63,39,{48,32,16,8}},{0,0,{0,0,16,16}},{-1,0,{}},{-2,0,{0,0,AN,AL}},{0,0,{0,0,AN,AL},63,39,2}};
         for (auto& c:casos) {
             memset(m,0,2*TAM);
             if (c.x>=0) m[TAM+c.y*PASO+c.x*4+1]=1;   // un solo canal, 1/255: el cambio más pequeño posible
+            if (c.x2>=0) m[TAM+c.y2*PASO+c.x2*4+1]=1;
             if (c.x==-2) for (int k=0;k<TAM;k++) m[TAM+k]=(uint8_t)(k/4);
             if (FAILED(asignador->Reset()) || FAILED(lista->Reset(asignador.p,nullptr))) return false;
             for (int i=0;i<2;i++) {
@@ -499,11 +600,15 @@ class Cliente final : public BnComposerClient {
             if (FAILED(lista->Close())) return false;
             cola->ExecuteCommandLists(1,comandos);
             if (!esperarGpu()) return false;
-            Rect dano, otra;
-            if (!diff(nuevo.p,viejo.p,{0,0,AN,AL},false,dano,unaPasadaGpu)) return false;
+            Rect dano, otra; std::vector<Rect> cajas;
+            if (!diff(nuevo.p,viejo.p,{0,0,AN,AL},false,dano,unaPasadaGpu,&cajas)) return false;
             auto& e=c.esperado;
             if (dano.x!=e.x || dano.y!=e.y || dano.w!=e.w || dano.h!=e.h) {
                 HLOG("diff autoprueba (una pasada=%d): píxel (%d,%d) dio %d,%d %dx%d",unaPasadaGpu,c.x,c.y,dano.x,dano.y,dano.w,dano.h); return false;
+            }
+            if (c.nCajas>=0 && ((int)cajas.size()!=c.nCajas || (c.nCajas==2 && (cajas[0].x!=0 || cajas[0].y!=0 || cajas[0].w!=16 || cajas[0].h!=16 ||
+                    cajas[1].x!=48 || cajas[1].y!=32 || cajas[1].w!=16 || cajas[1].h!=8)))) {
+                HLOG("diff autoprueba (una pasada=%d): píxel (%d,%d) dio %d cajas, se esperaban %d",unaPasadaGpu,c.x,c.y,(int)cajas.size(),c.nCajas); return false;
             }
             if (unaPasadaGpu && (!diff(nuevo.p,viejo.p,{0,0,AN,AL},false,otra,true) || otra.w || otra.h)) {
                 HLOG("diff autoprueba: una pasada no dejó igual el píxel (%d,%d)",c.x,c.y); return false;
@@ -512,19 +617,51 @@ class Cliente final : public BnComposerClient {
         __android_log_print(ANDROID_LOG_INFO,"hwc.hyperv","diff: autoprueba en la GPU correcta (una pasada=%d)",unaPasadaGpu);
         return true;
     }
+    // Anota las cajas dañadas por fila (bajo mx): con ellas el envío manda varias cajas y no solo la envolvente (bandasDe).
+    void anotar(const std::vector<Rect>& cajas) {
+        if (spansCpu.empty()) spansCpu.assign(h,{1<<30,-1});
+        for (auto& c:cajas) for (int y=c.y;y<c.y+c.h;y++) { auto& e=spansCpu[y]; e={std::min(e.first,c.x),std::max(e.second,c.x+c.w-1)}; }
+    }
     // Compara el client target con imagenGpu (lo que ya tiene el Visor), copia r y marca como pendiente solo lo distinto.
     bool copiarComparando(ID3D12Resource* tex, Rect r, uint32_t& dGpu) {
         int64_t tg0=ahoraNs();
-        Rect dano;
-        if (!diff(tex,imagenGpu.p,r,true,dano,unaPasada && unaPasadaProp)) return false;
+        Rect dano; std::vector<Rect> cajas;
+        if (!diff(tex,imagenGpu.p,r,true,dano,unaPasada && unaPasadaProp,&cajas)) return false;
         dGpu=deltaUs(tg0,ahoraNs());
         std::lock_guard l(mx);
         hayImagen=true;
+        pendiente=unir(pendiente,dano); anotar(cajas);
+        if (toca(dano,nitidez)) ultimoDano=ahoraNs();
+        return true;
+    }
+    // copiar() sin GPU: compara el client target con imagenCpu (lo que ya tiene el Visor), copia lo distinto y marca su caja.
+    bool copiarCpu(const Mapa& m, Rect r, uint32_t& dMemcpy) {
+        std::lock_guard cpuLock(imagenMx);
+        int64_t t0=ahoraNs();
+        bool nueva=imagenCpu.empty();
+        if (nueva) { imagenCpu.assign((size_t)w*h*4,0); spanTmp.assign(h,{1<<30,-1}); }
+        Rect dano=copiarDistinto((const uint8_t*)m.p,m.pitch,imagenCpu.data(),w,r,nueva,spanTmp.data());
+        dMemcpy=deltaUs(t0,ahoraNs());
+        std::lock_guard l(mx);
+        hayImagen=true;
+        if (spansCpu.empty()) spansCpu.assign(h,{1<<30,-1});
+        for (int y=dano.y;y<dano.y+dano.h;y++) {   // el borrador queda limpio para el cuadro siguiente
+            auto& e=spansCpu[y]; e={std::min(e.first,spanTmp[y].first),std::max(e.second,spanTmp[y].second)}; spanTmp[y]={1<<30,-1};
+        }
         pendiente=unir(pendiente,dano);
         if (toca(dano,nitidez)) ultimoDano=ahoraNs();
         return true;
     }
-    bool copiar(ID3D12Resource* tex, Rect r, uint32_t& dGpu, uint32_t& dMemcpy, bool leer=false) {
+    // Equivale a copiar(...,leer=true): cada rect de imagenCpu a rbCpu, uno tras otro, sin relleno entre filas.
+    bool leerCpu(const std::vector<Rect>& lista) {
+        std::lock_guard cpuLock(imagenMx);
+        if (imagenCpu.empty()) return false;
+        size_t total=0; for (auto& r:lista) total+=(size_t)r.w*r.h*4;
+        rbCpu.resize(total); uint8_t* o=rbCpu.data();
+        for (auto& r:lista) for (int y=0;y<r.h;y++,o+=(size_t)r.w*4) memcpy(o,imagenCpu.data()+((size_t)(r.y+y)*w+r.x)*4,(size_t)r.w*4);
+        return true;
+    }
+    bool copiar(ID3D12Resource* tex, Rect r, uint32_t& dGpu, uint32_t& dMemcpy, bool leer=false, const std::vector<Rect>* multi=nullptr) {
         std::lock_guard gpuLock(imagenMx);
         dGpu = dMemcpy = 0;
         if (!gpu() || !asignador.p || !lista.p || !fence.p) return false;
@@ -550,7 +687,7 @@ class Cliente final : public BnComposerClient {
         bd.SampleDesc.Count=1; bd.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         // Un solo READBACK del tamaño de la pantalla completa, reutilizado: crearlo por cuadro cuesta llamadas a dxgkrnl.
         if (leer && !rb.p) {
-            D3D12_RESOURCE_DESC todo=bd; todo.Width=(UINT64)((w*4+255)&~255)*h;
+            D3D12_RESOURCE_DESC todo=bd; todo.Width=(UINT64)((w*4+255)&~255)*h+16*512;   // + relleno de alineación de hasta 16 cajas
             D3D12_HEAP_PROPERTIES heap={}; heap.Type=D3D12_HEAP_TYPE_READBACK;
             if (FAILED(d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&todo,D3D12_RESOURCE_STATE_COPY_DEST,
                     nullptr,IID_PPV_ARGS(&rb.p)))) return false;
@@ -558,8 +695,8 @@ class Cliente final : public BnComposerClient {
         D3D12_TEXTURE_COPY_LOCATION src={tex,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
         D3D12_TEXTURE_COPY_LOCATION dst={leer ? rb.p : imagenGpu.p,
             leer ? D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT : D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-        if (leer) dst.PlacedFootprint.Footprint={desc.Format,(UINT)r.w,(UINT)r.h,1,pitch};
-        D3D12_BOX box={(UINT)r.x,(UINT)r.y,0,(UINT)(r.x+r.w),(UINT)(r.y+r.h),1};
+        std::vector<Rect> unico={r}; const auto& cajasLeer=multi ? *multi : unico; std::vector<uint64_t> desde;
+        if (leer) offsetsRb(cajasLeer,&desde);
         D3D12_RESOURCE_BARRIER br={}; br.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         br.Transition={tex,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE};
         int64_t tg0 = ahoraNs();
@@ -569,7 +706,15 @@ class Cliente final : public BnComposerClient {
         destino.Transition={imagenGpu.p,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
             D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST};
         if (!leer) lista->ResourceBarrier(1,&destino);
-        lista->CopyTextureRegion(&dst,leer ? 0 : r.x,leer ? 0 : r.y,0,&src,&box);
+        if (leer) for (size_t i=0;i<cajasLeer.size();i++) {   // una lectura por caja, en la misma lista
+            auto& k=cajasLeer[i];
+            dst.PlacedFootprint.Offset=desde[i]; dst.PlacedFootprint.Footprint={desc.Format,(UINT)k.w,(UINT)k.h,1,(UINT)((k.w*4+255)&~255)};
+            D3D12_BOX caja={(UINT)k.x,(UINT)k.y,0,(UINT)(k.x+k.w),(UINT)(k.y+k.h),1};
+            lista->CopyTextureRegion(&dst,0,0,0,&src,&caja);
+        } else {
+            D3D12_BOX box={(UINT)r.x,(UINT)r.y,0,(UINT)(r.x+r.w),(UINT)(r.y+r.h),1};
+            lista->CopyTextureRegion(&dst,r.x,r.y,0,&src,&box);
+        }
         if (!leer) {
             std::swap(destino.Transition.StateBefore,destino.Transition.StateAfter);
             lista->ResourceBarrier(1,&destino);
@@ -584,13 +729,13 @@ class Cliente final : public BnComposerClient {
         if (!leer) {
             std::lock_guard l(mx);
             hayImagen = true;
-            pendiente = unir(pendiente, r);
+            pendiente = unir(pendiente, r); anotar({r});
             if (toca(r,nitidez)) ultimoDano = ahoraNs();
         }
         return true;
     }
     // fuente=nullptr: imagenGpu (interfaz) a rbBC1. Con fuente (búfer de la capa de vídeo, ya en COMMON): a destino.
-    bool comprimir(Rect r, uint32_t& dGpu, ID3D12Resource* fuente=nullptr, ID3D12Resource* destino=nullptr) {
+    bool comprimir(Rect r, uint32_t& dGpu, ID3D12Resource* fuente=nullptr, ID3D12Resource* destino=nullptr, const std::vector<Rect>* multi=nullptr) {
         std::lock_guard gpuLock(imagenMx);
         if (!gpu() || !(fuente ? fuente : imagenGpu.p)) return false;
         auto d=sdg::dispositivo();
@@ -638,15 +783,19 @@ class Cliente final : public BnComposerClient {
         ID3D12DescriptorHeap* heaps[]={srvBC1.p}; lista->SetDescriptorHeaps(1,heaps);
         lista->SetComputeRootSignature(raizBC1.p);
         lista->SetComputeRootDescriptorTable(0,gpuH);
-        lista->SetComputeRootUnorderedAccessView(1,bloquesBC1->GetGPUVirtualAddress());
-        uint32_t constantes[]={(uint32_t)r.x,(uint32_t)r.y,(uint32_t)r.w,(uint32_t)r.h};
-        lista->SetComputeRoot32BitConstants(2,4,constantes,0);
-        lista->Dispatch((r.w+31)/32,(r.h+31)/32,1);
+        std::vector<Rect> unico={r}; const auto& cajas=multi ? *multi : unico; size_t total=0;
+        for (auto& k:cajas) {   // cada caja a continuación de la anterior en bloquesBC1 (dirección múltiplo de 8 B)
+            lista->SetComputeRootUnorderedAccessView(1,bloquesBC1->GetGPUVirtualAddress()+total);
+            uint32_t constantes[]={(uint32_t)k.x,(uint32_t)k.y,(uint32_t)k.w,(uint32_t)k.h};
+            lista->SetComputeRoot32BitConstants(2,4,constantes,0);
+            lista->Dispatch((k.w+31)/32,(k.h+31)/32,1);
+            total+=bytesBC1(k);
+        }
         D3D12_RESOURCE_BARRIER salida={}; salida.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         salida.Transition={bloquesBC1.p,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE};
         lista->ResourceBarrier(1,&salida);
-        lista->CopyBufferRegion(destino,0,bloquesBC1.p,0,bytesBC1(r));
+        lista->CopyBufferRegion(destino,0,bloquesBC1.p,0,total);
         std::swap(salida.Transition.StateBefore,salida.Transition.StateAfter); lista->ResourceBarrier(1,&salida);
         std::swap(textura.Transition.StateBefore,textura.Transition.StateAfter); lista->ResourceBarrier(1,&textura);
         if (FAILED(lista->Close())) return false;
@@ -711,10 +860,10 @@ class Cliente final : public BnComposerClient {
 
             uint32_t dGpu = 0, dMemcpy = 0;
             bool ok = false;
-            if (t.tex && t.dano.w && t.dano.h) {
-                ok = copiar(t.tex, t.dano, dGpu, dMemcpy);
+            if ((t.tex || t.mapa) && t.dano.w && t.dano.h) {
+                ok = t.mapa ? copiarCpu(*t.mapa, t.dano, dMemcpy) : copiar(t.tex, t.dano, dGpu, dMemcpy);
                 // imagenGpu pudo quedar a medias sin daño marcado: reenviarla entera deja al Visor igual que ella.
-                if (!ok) { HLOG("falló copia del client target en trabajador"); std::lock_guard l(mx); pendiente=completa(); }
+                if (!ok) { HLOG("falló copia del client target en trabajador"); std::lock_guard l(mx); todoPendiente(); }
             }
 
             int listoVideo=-1;
@@ -748,14 +897,24 @@ class Cliente final : public BnComposerClient {
             const auto& nh=*b.handle;
             if (nh.fds.size()!=sdg::N_FDS || nh.ints.size()!=sdg::N_INTS || nh.ints[sdg::I_MAGIA]!=sdg::MAGIA ||
                 nh.ints[sdg::I_ANCHO]!=w || nh.ints[sdg::I_ALTO]!=h || nh.ints[sdg::I_FORMATO]!=1 ||
-                nh.ints[sdg::I_TIPO]==sdg::T_MEMFD || nh.fds[0].get()<0) return IComposerClient::EX_BAD_PARAMETER;
+                (nh.ints[sdg::I_TIPO]==sdg::T_MEMFD)!=cpu || nh.fds[0].get()<0) return IComposerClient::EX_BAD_PARAMETER;
             uint64_t id=(uint32_t)nh.ints[sdg::I_ID_LO] | ((uint64_t)(uint32_t)nh.ints[sdg::I_ID_HI]<<32);
             auto& s=slots[b.slot];
             if (!s || s->id!=id) {
                 auto nuevo=std::make_unique<Slot>(); nuevo->id=id;
-                auto d=sdg::dispositivo();
-                if (!d || FAILED(d->OpenSharedHandle((HANDLE)(intptr_t)nh.fds[0].get(),IID_PPV_ARGS(&nuevo->textura.p))))
-                    return IComposerClient::EX_NO_RESOURCES;
+                if (cpu) {   // memoria de CPU: se mapea (el mapa vive mientras algún trabajo lo use)
+                    size_t pitch=(size_t)nh.ints[sdg::I_STRIDE]*4, tam=pitch*h; struct stat st;
+                    uint64_t declarado=(uint32_t)nh.ints[sdg::I_TAM_LO] | ((uint64_t)(uint32_t)nh.ints[sdg::I_TAM_HI]<<32);
+                    if (nh.ints[sdg::I_STRIDE]<w || declarado<tam || fstat(nh.fds[0].get(),&st) || (uint64_t)st.st_size<tam)
+                        return IComposerClient::EX_BAD_PARAMETER;
+                    void* m=mmap(nullptr,tam,PROT_READ,MAP_SHARED,nh.fds[0].get(),0);
+                    if (m==MAP_FAILED) return IComposerClient::EX_NO_RESOURCES;
+                    nuevo->mapa=std::make_shared<Mapa>(); nuevo->mapa->p=m; nuevo->mapa->tam=tam; nuevo->mapa->pitch=pitch;
+                } else {
+                    auto d=sdg::dispositivo();
+                    if (!d || FAILED(d->OpenSharedHandle((HANDLE)(intptr_t)nh.fds[0].get(),IID_PPV_ARGS(&nuevo->textura.p))))
+                        return IComposerClient::EX_NO_RESOURCES;
+                }
                 s=std::move(nuevo);
             }
         }
@@ -768,7 +927,8 @@ class Cliente final : public BnComposerClient {
                 return IComposerClient::EX_BAD_PARAMETER;
             dano=unir(dano,{r.left,r.top,r.right-r.left,r.bottom-r.top});
         }
-        actual=b.slot; acquire=std::move(f); danoTarget=t.damage.empty()?completa():dano; return 0;
+        bool igual=uiQuietaProp && videoElegida && t.damage.empty() && b.slot==slotPresentado && slots[b.slot]->id==idPresentado;
+        actual=b.slot; acquire=std::move(f); danoTarget=t.damage.empty() ? (igual ? Rect{} : completa()) : dano; return 0;
     }
     void esperarTrabajo(uint64_t hasta) {   // sin mx tomado: el trabajador lo necesita para terminar
         std::unique_lock clk(sincMx);
@@ -792,6 +952,8 @@ class Cliente final : public BnComposerClient {
             if (bool d=strcmp(v,"sincrona")!=0; d!=diferida) { diferida=d; __android_log_print(ANDROID_LOG_INFO,"hwc.hyperv","espera diferida=%d",d); }
             v[0]=0; __system_property_get("debug.sd.hwc.una_pasada",v);
             if (bool u=strcmp(v,"0")!=0; u!=unaPasadaProp) { unaPasadaProp=u; __android_log_print(ANDROID_LOG_INFO,"hwc.hyperv","una pasada=%d",u); }
+            v[0]=0; __system_property_get("debug.sd.hwc.ui_quieta",v);
+            if (bool u=strcmp(v,"0")!=0; u!=uiQuietaProp) { uiQuietaProp=u; __android_log_print(ANDROID_LOG_INFO,"hwc.hyperv","ui quieta=%d",u); }
             v[0]=0; __system_property_get("debug.sd.hwc.capa_video",v);   // 0 = vídeo siempre CLIENT (A/B en caliente)
             if (bool u=strcmp(v,"0")!=0; u!=capaVideoProp) { capaVideoProp=u; __android_log_print(ANDROID_LOG_INFO,"hwc.hyperv","capa de vídeo=%d",u); }
         }
@@ -801,6 +963,7 @@ class Cliente final : public BnComposerClient {
         { uint64_t hasta = siguienteTrabajoId; l.unlock(); esperarTrabajo(hasta); l.lock(); }
         if (actual<0 || !slots.count(actual) || !slots[actual]) return IComposerClient::EX_BAD_PARAMETER;
         Rect r = presentado ? danoTarget : completa();
+        slotPresentado=actual; idPresentado=slots[actual]->id;
         presentado = true;
         danoTarget = {};
         int ev=-1, releaseFd=modo ? nuevaFence(ev) : -1;
@@ -826,7 +989,7 @@ class Cliente final : public BnComposerClient {
         {
             std::lock_guard lk(colaMx);
             colaTrabajos.emplace(trabId, slots[actual]->textura.p, std::move(acquire), r, ev, sinc);
-            auto& t=colaTrabajos.back(); t.info=info; t.video=vtex; t.idVideo=vid; t.acqVideo=std::move(vacq);
+            auto& t=colaTrabajos.back(); t.mapa=slots[actual]->mapa; t.info=info; t.video=vtex; t.idVideo=vid; t.acqVideo=std::move(vacq);
             if (vtex) vtex->AddRef();
             colaCv.notify_one();
         }
@@ -845,11 +1008,13 @@ class Cliente final : public BnComposerClient {
                 proximo+=period; timespec t={proximo/1000000000,proximo%1000000000};
                 l.unlock(); int e; do {e=clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&t,nullptr);} while(e==EINTR); l.lock();
                 if (parar || !vsync || !encendida || !callback) break;
-                auto cb=callback; l.unlock(); cb->onVsync(0,proximo,period); l.lock();
+                if (cambioId>=0 && proximo>=cambioEn) (void)cambiarConfig(cambioId.exchange(-1));
+                auto cb=callback; int pa=period; l.unlock(); cb->onVsync(0,proximo,pa); l.lock();
                 clock_gettime(CLOCK_MONOTONIC,&ahora);
                 int64_t n=(int64_t)ahora.tv_sec*1000000000+ahora.tv_nsec;
                 if (n>proximo+period) proximo=n;
             }
+            if (cambioId>=0) (void)cambiarConfig(cambioId.exchange(-1));   // salió sin tic (vsync apagado o parar): no dejar la config a medias
         }
     }
     static void consumirPartes(std::vector<iovec>& partes, size_t& primera, size_t bytes) {
@@ -891,7 +1056,7 @@ class Cliente final : public BnComposerClient {
             int timeout=-1;
             { std::lock_guard l(mx);
                 if (cliente.get()>=0 && !ocupado && !copiasPendientes && nitidez.w && hayImagen)
-                    timeout=(int)std::max<int64_t>(0,(ultimoDano+80000000-ahoraNs()+999999)/1000000);
+                    timeout=(int)std::max<int64_t>(0,(ultimoDano+250000000-ahoraNs()+999999)/1000000);
             }
             if (ocupado) timeout=(int)std::max<int64_t>(0,(tEnvioFin+2000000000-ahoraNs()+999999)/1000000);
             int n; do {n=poll(fds,cliente.get()>=0?3:2,timeout);} while(n<0 && errno==EINTR);
@@ -899,7 +1064,7 @@ class Cliente final : public BnComposerClient {
             if (fds[0].revents&POLLIN) { uint64_t v; (void)read(aviso.get(),&v,sizeof v); }
             { std::lock_guard l(vmx); if(parar) break; }
             if (ocupado && ahoraNs()-tEnvioFin>2000000000) {   // sin Listo: el Visor desapareció
-                {std::lock_guard l(mx); pendiente=completa();} cliente=ndk::ScopedFileDescriptor(); ocupado=false; continue;
+                {std::lock_guard l(mx); todoPendiente();} cliente=ndk::ScopedFileDescriptor(); ocupado=false; continue;
             }
             if (fds[1].revents&POLLIN) {
                 cliente=ndk::ScopedFileDescriptor(accept4(escucha.get(),nullptr,nullptr,SOCK_CLOEXEC));
@@ -907,7 +1072,7 @@ class Cliente final : public BnComposerClient {
                 timeval limite={2,0}; setsockopt(cliente.get(),SOL_SOCKET,SO_SNDTIMEO,&limite,sizeof limite);
                 ocupado=false; recibidos=0; visorV4=false;   // hasta que el Visor nuevo confirme con "SDO4"
                 std::shared_ptr<IComposerCallback> cb;
-                { std::lock_guard l(mx); pendiente=completa(); ultimoVideoId=0; videoListo=-1; videoNuevo=false; videoCambio=true; }
+                { std::lock_guard l(mx); todoPendiente(); ultimoVideoId=0; videoListo=-1; videoNuevo=false; videoCambio=true; }
                 { std::lock_guard l(vmx); cb=callback; } if(cb) cb->onRefresh(0);
             } else if (cliente.get()>=0 && fds[2].revents) {
                 ssize_t k=recv(cliente.get(),(uint8_t*)&ack+recibidos,sizeof ack-recibidos,MSG_DONTWAIT);
@@ -928,11 +1093,11 @@ class Cliente final : public BnComposerClient {
                     }
                 }
                 if(k==0 || (k<0 && errno!=EAGAIN && errno!=EINTR)) {
-                    {std::lock_guard l(mx); pendiente=completa();} cliente=ndk::ScopedFileDescriptor(); continue;
+                    {std::lock_guard l(mx); todoPendiente();} cliente=ndk::ScopedFileDescriptor(); continue;
                 }
             }
             if(cliente.get()<0 || ocupado) continue;
-            Rect r; bool bc1=false; size_t bytes=0;
+            Rect r; bool bc1=false; size_t bytes=0; std::vector<Rect> lista;
             bool v4=visorV4; RegistroVideo rv;
             { std::lock_guard l(mx);
                 if (!hayImagen) continue;
@@ -941,7 +1106,7 @@ class Cliente final : public BnComposerClient {
                 bool soloVideo=v4 && (videoNuevo || videoCambio);   // el vídeo sale aunque la interfaz no cambie
                 // Afinar (reenviar sin pérdida lo que fue en BC1) va por franjas de ~3 MB: un toque o cuadro nuevo no espera
                 // a 22 MB de pantalla entera (medido: envío p95 50-80 ms y 24 ms de subida en el hilo de la ventana del Visor).
-                bool afinar=!pendiente.w && nitidez.w && !copiasPendientes && ahoraNs()-ultimoDano>=80000000;
+                bool afinar=!pendiente.w && nitidez.w && !copiasPendientes && ahoraNs()-ultimoDano>=250000000;
                 r=afinar ? nitidez : pendiente;
                 if (afinar) r.h=std::min(r.h,std::max(4,(3<<20)/(r.w*4)));
                 if ((!r.w || !r.h) && !soloVideo) continue;
@@ -956,9 +1121,19 @@ class Cliente final : public BnComposerClient {
                 // BC1 por omisión (persist.vendor.hyperv.bc1=0 lo apaga). Los cuadros BC1 "viejos" del 16/11 los causaba Mesa al
                 // no encolar búferes nuevos (flush de swap saltado en swrast, arreglado en compilar_mesa.sh).
                 static const bool bc1Activo = [] { char v[PROP_VALUE_MAX]={}; __system_property_get("persist.vendor.hyperv.bc1",v); return v[0]!='0'; }();
-                bc1=bc1Activo && !afinar && !(w%4 || h%4) && escalaDano(r,w,h)==2;
-                if (bc1) r=alinearBC1(r,w,h);
-                bytes=bc1 ? bytesBC1(r) : (size_t)r.w*r.h*4;
+                // Cajas dañadas por separado (reloj arriba + barra abajo), no su envolvente; en afinar, la franja entera.
+                if (afinar || spansTodo || spansCpu.empty()) lista={r}; else lista=bandasDe(spansCpu.data(),r);
+                spansTodo=false; if (!spansCpu.empty()) spansCpu.assign(h,{1<<30,-1});
+                int64_t area=0; for (auto& k:lista) area+=(int64_t)k.w*k.h;
+                bc1=bc1Activo && !cpu && !afinar && !(w%4 || h%4) && area*8>=(int64_t)w*h;   // más de 1/8 de pantalla (escalaDano)
+                if (bc1) {
+                    std::vector<Rect> al;   // alineadas a bloques 4x4; si dos se tocan en filas, una sola
+                    for (auto& k:lista) { Rect a=alinearBC1(k,w,h); if (!al.empty() && a.y<al.back().y+al.back().h) al.back()=unir(al.back(),a); else al.push_back(a); }
+                    size_t suma=0; for (auto& k:al) suma+=bytesBC1(k);
+                    lista = suma<=bytesBC1(completa()) ? al : std::vector<Rect>{alinearBC1(r,w,h)};   // cabe en bloquesBC1
+                    r=lista[0]; for (auto& k:lista) r=unir(r,k);
+                    bytes=0; for (auto& k:lista) bytes+=bytesBC1(k);
+                } else bytes=(size_t)r.w*r.h*4;
                 // La textura propia conserva el contenido tras liberar el client target.
                 if (bc1) {
                     ultimoDano=ahoraNs();   // hay movimiento: el afinado espera aunque esta zona no toque la pendiente
@@ -969,41 +1144,45 @@ class Cliente final : public BnComposerClient {
                 }
             }
             // Si algo falla, la conexión se cierra y al volver se manda todo (y el vídeo) de nuevo.
-            auto perder=[&]{ {std::lock_guard l(mx); pendiente=completa(); videoEnvio=-1;} cliente=ndk::ScopedFileDescriptor(); };
+            auto perder=[&]{ {std::lock_guard l(mx); todoPendiente(); videoEnvio=-1;} cliente=ndk::ScopedFileDescriptor(); };
             uint32_t dGpu=0,dMemcpy=0;
             // Solo este hilo usa rb; el trabajador modifica exclusivamente imagenGpu.
-            if (r.w && !(bc1 ? comprimir(r,dGpu) : copiar(nullptr,r,dGpu,dMemcpy,true))) {
+            if (r.w && !(cpu ? leerCpu(lista) : bc1 ? comprimir(r,dGpu,nullptr,nullptr,&lista) : copiar(nullptr,r,dGpu,dMemcpy,true,&lista))) {
                 HLOG("fallo readback para envio"); perder(); continue;
             }
-            uint8_t* p=nullptr; size_t pitch=(r.w*4+255)&~255;
+            uint8_t* p=nullptr; std::vector<uint64_t> desde; uint64_t totalRb=cpu ? 0 : offsetsRb(lista,&desde);
             auto lectura=bc1 ? rbBC1.p : rb.p;
-            D3D12_RANGE rango={0,bc1 ? bytes : pitch*(size_t)r.h};
-            if (r.w && FAILED(lectura->Map(0,&rango,(void**)&p))) { perder(); continue; }
+            D3D12_RANGE rango={0,bc1 ? bytes : (size_t)(totalRb ? desde.back()+(((uint64_t)lista.back().w*4+255)&~255ull)*lista.back().h : 0)};
+            if (cpu) p=rbCpu.data();
+            else if (r.w && FAILED(lectura->Map(0,&rango,(void**)&p))) { perder(); continue; }
             uint8_t* pv=nullptr; ID3D12Resource* lecturaVideo=rv.nuevo ? rbVideo[videoEnvio].p : nullptr;
             size_t bytesVideo=rv.nuevo ? bytesBC1({0,0,(int32_t)rv.ancho,(int32_t)rv.alto}) : 0;
             D3D12_RANGE rangoVideo={0,bytesVideo};
             if (lecturaVideo && FAILED(lecturaVideo->Map(0,&rangoVideo,(void**)&pv))) {
-                if (r.w) { D3D12_RANGE nada={0,0}; lectura->Unmap(0,&nada); }
+                if (r.w && !cpu) { D3D12_RANGE nada={0,0}; lectura->Unmap(0,&nada); }   // en modo CPU no hay READBACK
                 perder(); continue;
             }
-            Cuadro cab; cab.id=++id; cab.ancho=w; cab.alto=h; cab.reservado[0]=1;   // "sé v4"
-            cab.escala=1; cab.version=v4 ? 4 : bc1 ? 3 : 1; cab.formato=bc1 ? 71 : 1; cab.nRect=r.w ? 1 : 0;
+            Cuadro cab; cab.id=++id; cab.ancho=w; cab.alto=h; cab.reservado[0]=1; cab.reservado[1]=1000000000/period;   // "sé v4"; Hz activos (el Visor aún los deduce de los cuadros)
+            cab.escala=1; cab.version=v4 ? 4 : bc1 ? 3 : 1; cab.formato=bc1 ? 71 : 1; cab.nRect=lista.size();
             std::vector<iovec> partes={{&cab,sizeof cab}};
             if (v4) partes.push_back({&rv,sizeof rv});
-            if (r.w) partes.push_back({&r,sizeof r});
             int64_t tc0=ahoraNs();
             if (!r.w) {
             } else if (bc1) {
-                partes.push_back({p,bytes});
-            } else {
-                for (int y=0;y<r.h;y++) partes.push_back({p+(size_t)y*pitch,(size_t)r.w*4});
+                for (auto& k:lista) { partes.push_back({&k,sizeof k}); partes.push_back({p,bytesBC1(k)}); p+=bytesBC1(k); }
+            } else if (cpu) {   // cada franja: su Rect y sus filas, contiguas en rbCpu
+                for (auto& k:lista) { partes.push_back({&k,sizeof k}); partes.push_back({p,(size_t)k.w*k.h*4}); p+=(size_t)k.w*k.h*4; }
+            } else for (size_t i=0;i<lista.size();i++) {   // una caja tras otra: su Rect y sus filas (fila de 256 B en el READBACK)
+                auto& k=lista[i]; size_t pitch=((size_t)k.w*4+255)&~255;
+                partes.push_back({&k,sizeof k});
+                for (int y=0;y<k.h;y++) partes.push_back({p+desde[i]+(size_t)y*pitch,(size_t)k.w*4});
             }
             if (pv) partes.push_back({pv,bytesVideo});
             int64_t te0=ahoraNs();
             statsLectura.registrarCopia(0,dGpu,deltaUs(tc0,te0),"readback");
             bool okEnvio = enviarPartes(cliente.get(),partes);
             D3D12_RANGE nada={0,0};
-            if (r.w) lectura->Unmap(0,&nada);
+            if (r.w && !cpu) lectura->Unmap(0,&nada);
             if (lecturaVideo) lecturaVideo->Unmap(0,&nada);
             { std::lock_guard l(mx); videoEnvio=-1; }
             int64_t te1=ahoraNs();
@@ -1025,11 +1204,16 @@ public:
         partes={{prueba,4},{prueba+4,8}}; primera=0;
         consumirPartes(partes,primera,4);
         assert(primera==1 && partes[1].iov_base==prueba+4 && partes[1].iov_len==8);
+        if (cpu) { w=sdg::CPU_ANCHO; h=sdg::CPU_ALTO; }   // vendor.hyperv.pantalla manda si existe
         char prop[PROP_VALUE_MAX]={}, resto; int ancho,alto,hz;
         __system_property_get("vendor.hyperv.pantalla",prop);
         if (sscanf(prop,"%dx%d@%d%c",&ancho,&alto,&hz,&resto)==3 && ancho>0 && alto>0 && ancho<=16384 && alto<=16384 && hz>=1 && hz<=1000) {
-            w=ancho; h=alto; period=1000000000/hz;
+            w=ancho; h=alto; periodos[0]=1000000000/hz;
         }
+        // Solo con panel rápido (>=100 Hz): 48 Hz = 24 fps x2 (cine) y lectura quieta; con menos Hz no hay nada más bajo útil.
+        __system_property_get("vendor.hyperv.hz_multiple",prop);   // 0 = una sola configuración (A/B)
+        if (periodos[0]<=10000000 && strcmp(prop,"0")) { periodos[1]=periodos[0]*2; periodos[2]=periodos[0]*5/2; nConfigs=3; }
+        period=periodos[0];
         aviso=ndk::ScopedFileDescriptor(eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK));
         if(aviso.get()<0) {HLOG("eventfd: %s",strerror(errno)); return;}
         sdsyncFd = open("/dev/sdsync", O_RDWR | O_CLOEXEC);
@@ -1054,13 +1238,14 @@ public:
     }
     Status setVsyncEnabled(int64_t d,bool enabled) override {
         if(d) return error(EX_BAD_DISPLAY);
-        {std::lock_guard l(vmx); vsync=enabled;} vcv.notify_all(); return ok();
+        {std::lock_guard l(vmx); vsync=enabled; if (!enabled && cambioId>=0) (void)cambiarConfig(cambioId.exchange(-1));}   // sin vsync no habrá tic que lo aplique (29/11)
+        vcv.notify_all(); return ok();
     }
     Status setClientTargetSlotCount(int64_t d,int32_t n) override {
         if(d) return error(EX_BAD_DISPLAY); if(n<0 || n>1024) return error(EX_BAD_PARAMETER);
         // Con espera diferida puede quedar un trabajo leyendo un búfer que SurfaceFlinger va a soltar: se termina antes.
         uint64_t hasta; { std::lock_guard l(mx); hasta=siguienteTrabajoId; } esperarTrabajo(hasta);
-        std::lock_guard l(mx); slots.clear(); actual=-1; numeroSlots=n; return ok();
+        std::lock_guard l(mx); slots.clear(); actual=-1; slotPresentado=-1; idPresentado=0; presentado=false; numeroSlots=n; return ok();
     }
     Status createLayer(int64_t d,int32_t count,int64_t* out) override {
         if(d) return error(EX_BAD_DISPLAY); if(count<0) return error(EX_BAD_PARAMETER);
@@ -1097,7 +1282,11 @@ public:
             if (auto* sl=k.actual()) { c.video=(sl->uso&USO_SD_VIDEO) && !(sl->uso&USO_PROTEGIDO); c.lista=sl->textura.p; c.ancho=sl->ancho; c.alto=sl->alto; }
             v.push_back(c);
         }
-        return elegirVideo(v,w,h);
+        const char* porque=nullptr; int64_t id=elegirVideo(v,w,h,&porque);
+        // Solo cuando hay un vídeo DEVICE y cambia el resultado (sin él, cada cuadro registraría "sin vídeo").
+        static const char* ultimo=nullptr; const char* ahora=id ? "ok" : porque;
+        if (ahora!=ultimo) { ultimo=ahora; if (id || strcmp(porque,"sin capa de vídeo DEVICE")) HLOG("vídeo DEVICE: %s",ahora); }
+        return id;
     }
     Status executeCommands(const std::vector<DisplayCommand>& commands,std::vector<CommandResultPayload>* out) override {
         std::unique_lock l(mx); impl::ComposerServiceWriter writer;
@@ -1111,9 +1300,10 @@ public:
             // El Visor no aplica la matriz de color al vídeo: con una que no sea la identidad, el vídeo va CLIENT.
             if(c.colorTransformMatrix) { auto& m=*c.colorTransformMatrix; matrizColor=false;
                 for(size_t j=0;j<m.size();j++) if(m[j]!=(j%5==0 ? 1.f : 0.f)) matrizColor=true; }
-            if(c.virtualDisplayOutputBuffer || c.pictureProfileId || c.activeConfig) {
+            if(c.virtualDisplayOutputBuffer || c.pictureProfileId) {
                 writer.setError(i,EX_UNSUPPORTED); continue;
             }
+            if(c.activeConfig && !cambiarConfig(c.activeConfig->configId).isOk()) { writer.setError(i,EX_BAD_CONFIG); continue; }   // mismo grupo: siempre sin corte
             bool fallo=false;
             for(const auto& lc:c.layers) {
                 auto it=capas.find(lc.layer);
@@ -1164,7 +1354,7 @@ public:
     }
     ::ndk::ScopedAStatus getActiveConfig(int64_t in_display, int32_t* _aidl_return) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
-        *_aidl_return = 0; return ok();
+        *_aidl_return = activa; return ok();
     }
     ::ndk::ScopedAStatus getColorModes(int64_t in_display, std::vector<::aidl::android::hardware::graphics::composer3::ColorMode>* _aidl_return) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
@@ -1175,12 +1365,12 @@ public:
     }
     ::ndk::ScopedAStatus getDisplayAttribute(int64_t in_display, int32_t in_config, ::aidl::android::hardware::graphics::composer3::DisplayAttribute in_attribute, int32_t* _aidl_return) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
-        if (in_config != 0) return error(IComposerClient::EX_BAD_CONFIG);
+        if (in_config<0 || in_config>=nConfigs) return error(IComposerClient::EX_BAD_CONFIG);
         switch (in_attribute) {
             case DisplayAttribute::WIDTH: *_aidl_return = w; break;
             case DisplayAttribute::HEIGHT: *_aidl_return = h; break;
-            case DisplayAttribute::VSYNC_PERIOD: *_aidl_return = period; break;
-            case DisplayAttribute::DPI_X: case DisplayAttribute::DPI_Y: *_aidl_return = 267000; break;
+            case DisplayAttribute::VSYNC_PERIOD: *_aidl_return = periodos[in_config]; break;
+            case DisplayAttribute::DPI_X: case DisplayAttribute::DPI_Y: *_aidl_return = 267000*w/2880; break;
             case DisplayAttribute::CONFIG_GROUP: *_aidl_return = 0; break;
             default: return error(IComposerClient::EX_BAD_PARAMETER);
         }
@@ -1192,7 +1382,8 @@ public:
     }
     ::ndk::ScopedAStatus getDisplayConfigs(int64_t in_display, std::vector<int32_t>* _aidl_return) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
-        *_aidl_return = {0}; return ok();
+        for (int i=0;i<nConfigs;i++) _aidl_return->push_back(i);
+        return ok();
     }
     ::ndk::ScopedAStatus getDisplayConnectionType(int64_t in_display, ::aidl::android::hardware::graphics::composer3::DisplayConnectionType* _aidl_return) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
@@ -1253,13 +1444,28 @@ public:
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
         _aidl_return->reset(); return ok();
     }
+    ::ndk::ScopedAStatus cambiarConfig(int32_t id) {
+        if (id<0 || id>=nConfigs) return error(IComposerClient::EX_BAD_CONFIG);
+        if (activa.exchange(id)!=id) { period=periodos[id]; __android_log_print(ANDROID_LOG_INFO,"hwc.hyperv","config %d: %d Hz",id,1000000000/periodos[id]); }
+        return ok();
+    }
     ::ndk::ScopedAStatus setActiveConfig(int64_t in_display, int32_t in_config) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
-        return in_config == 0 ? ok() : error(IComposerClient::EX_BAD_CONFIG);
+        cambioId=-1;
+        return cambiarConfig(in_config);
     }
     ::ndk::ScopedAStatus setActiveConfigWithConstraints(int64_t in_display, int32_t in_config, const ::aidl::android::hardware::graphics::composer3::VsyncPeriodChangeConstraints& in_vsyncPeriodChangeConstraints, ::aidl::android::hardware::graphics::composer3::VsyncPeriodChangeTimeline* _aidl_return) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
-        if (in_config != 0) return error(IComposerClient::EX_BAD_CONFIG); *_aidl_return = {}; _aidl_return->newVsyncAppliedTimeNanos = in_vsyncPeriodChangeConstraints.desiredTimeNanos; return ok();
+        if (in_config<0 || in_config>=nConfigs) return error(IComposerClient::EX_BAD_CONFIG);
+        int64_t quiere=in_vsyncPeriodChangeConstraints.desiredTimeNanos, ahora=ahoraNs();
+        bool corriendo; { std::lock_guard l(vmx); corriendo=vsync && encendida && callback; }
+        *_aidl_return = {};
+        if (quiere>ahora && corriendo) {   // futuro: el generador de vsync lo aplica en el primer tic >= desiredTimeNanos
+            cambioEn=quiere; cambioId=in_config; _aidl_return->newVsyncAppliedTimeNanos=quiere; return ok();
+        }
+        cambioId=-1;   // al instante (el generador lee period en cada tic): sin refresco extra ni aviso aparte
+        if (auto e=cambiarConfig(in_config); !e.isOk()) return e;
+        _aidl_return->newVsyncAppliedTimeNanos=ahora; return ok();
     }
     ::ndk::ScopedAStatus setBootDisplayConfig(int64_t in_display, int32_t in_config) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
@@ -1319,7 +1525,11 @@ public:
     }
     ::ndk::ScopedAStatus getDisplayConfigurations(int64_t in_display, int32_t in_maxFrameIntervalNs, std::vector<::aidl::android::hardware::graphics::composer3::DisplayConfiguration>* _aidl_return) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);
-        DisplayConfiguration c; c.configId = 0; c.width = w; c.height = h; c.vsyncPeriod = period; DisplayConfiguration::Dpi dpi; dpi.x = 267; dpi.y = 267; c.dpi = dpi; *_aidl_return = {c}; return ok();
+        for (int i=0;i<nConfigs;i++) {
+            DisplayConfiguration c; c.configId = i; c.width = w; c.height = h; c.vsyncPeriod = periodos[i]; c.configGroup = 0;
+            DisplayConfiguration::Dpi dpi; dpi.x = 267*w/2880; dpi.y = 267*w/2880; c.dpi = dpi; _aidl_return->push_back(c);
+        }
+        return ok();
     }
     ::ndk::ScopedAStatus notifyExpectedPresent(int64_t in_display, const ::aidl::android::hardware::graphics::composer3::ClockMonotonicTimestamp& in_expectedPresentTime, int32_t in_frameIntervalNs) override {
         if (in_display != 0) return error(IComposerClient::EX_BAD_DISPLAY);

@@ -33,10 +33,22 @@ printf '%s\n' "dlopen sd_dlopen" "fopen sd_fopen" "open sd_open" "access sd_acce
 for n in libdxcore.so libd3d12.so libd3d12core.so libqcdx12arm64wslum.so qcgpuarm64compilercore.so; do
   patchelf --rename-dynamic-symbols /tmp/sd_simbolos.txt $G/$n
 done
+# malloc y compañía pasan por el shim (cola con canario: glibcshim.c), y sysconf/mallinfo se traducen. También en libstdc++ y
+# libgcc_s: liberan lo que piden las otras (operator delete), y un bloque con cola liberado sin mirar no avisaría.
+printf '%s\n' "malloc sd_malloc" "calloc sd_calloc" "realloc sd_realloc" "free sd_free" "posix_memalign sd_posix_memalign" \
+  "aligned_alloc sd_aligned_alloc" "sysconf sd_sysconf" "mallinfo sd_mallinfo" > /tmp/sd_malloc.txt
+for n in libdxcore.so libd3d12.so libd3d12core.so libqcdx12arm64wslum.so qcgpuarm64compilercore.so libstdc++.so.6 libgcc_s.so.1; do
+  patchelf --rename-dynamic-symbols /tmp/sd_malloc.txt $G/$n
+done
 # Falla aquí, con un mensaje claro, si el controlador pide funciones de glibc que el shim no tiene (issue #11).
 bash "$RA/fase1/comprobar_simbolos.sh" $G "$RA/bionic"
-cp $M/src/egl/libEGL.so $G/libEGL_mesa.so; cp $M/src/mapi/es2api/libGLESv2.so $G/libGLESv2_mesa.so
-cp $M/src/gallium/targets/dri/libgallium_dri.so $G/
+# Mesa con llvmpipe además de d3d12 (RutaA/fase1b/compilar_mesa_cpu.sh): el modo compatible (sonda, vendor.sd.gpu_cpu=1) dibuja por
+# CPU donde la GPU por Hyper-V falla (Snapdragon X2, microsoft/WSL#42101; 28/11). Sin ese build, el de siempre (solo d3d12).
+MG=$M; [ -f /opt/mesa/build_cpu/src/gallium/targets/dri/libgallium_dri.so ] && MG=/opt/mesa/build_cpu
+cp $MG/src/egl/libEGL.so $G/libEGL_mesa.so; cp $MG/src/mapi/es2api/libGLESv2.so $G/libGLESv2_mesa.so
+cp $MG/src/gallium/targets/dri/libgallium_dri.so $G/
+# Vulkan (28/11, issue #8): dozen (Vulkan sobre D3D12) como ICD "surfacedual"; solo con VULKAN=1 (HMI = módulo hwvulkan, comprobado con llvm-nm).
+if [ "${VULKAN:-1}" = 1 ]; then cp $M/src/microsoft/vulkan/libvulkan_dzn.so $G/vulkan.surfacedual.so; patchelf --remove-rpath $G/vulkan.surfacedual.so; fi
 # libd3d12/libd3d12core traen RUNPATH "$$$$ORIGIN:$ORIGIN" (el enlazador de Bionic avisa en cada carga); sobran.
 for n in libEGL_mesa.so libGLESv2_mesa.so libgallium_dri.so libd3d12.so libd3d12core.so; do patchelf --remove-rpath $G/$n; done
 patchelf --set-soname libEGL_mesa.so $G/libEGL_mesa.so; patchelf --set-soname libGLESv2_mesa.so $G/libGLESv2_mesa.so
@@ -52,6 +64,9 @@ setfattr -n security.selinux -v u:object_r:hal_graphics_allocator_default_exec:s
 setfattr -n security.selinux -v u:object_r:hal_graphics_composer_default_exec:s0 $G/$HWC
 cp /opt/fase4/hal/sdaudio $G/
 setfattr -n security.selinux -v u:object_r:hal_graphics_composer_default_exec:s0 $G/sdaudio
+# Sonda de GPU (28/11, modo compatible): mismo dominio que el composer (ya abre /dev/dxg); la lanza init antes de SurfaceFlinger.
+cp /opt/fase4/hal/sdsonda $G/
+setfattr -n security.selinux -v u:object_r:hal_graphics_composer_default_exec:s0 $G/sdsonda
 # Vídeo por la GPU de la VM (Codec2 c2.surfacedual.*): driver VA de Mesa d3d12, libva y el servicio, que sustituye al
 # de goldfish (mismo .rc, misma instancia "default" del manifiesto; dominio mediacodec).
 bash "$F/video/compilar_android.sh" >/dev/null; bash "$F/hal/codec2/compilar.sh" >/dev/null 2>&1
@@ -83,11 +98,70 @@ ln -sfn ../wsl/mapper.ranchu.so $V/lib64/hw/mapper.ranchu.so; setfattr -h -n sec
 for n in libEGL_mesa.so libGLESv2_mesa.so; do
   ln -sfn ../wsl/$n $V/lib64/egl/$n; setfattr -h -n security.selinux -v u:object_r:same_process_hal_file:s0 $V/lib64/egl/$n
 done
+if [ "${VULKAN:-1}" = 1 ]; then
+  ln -sfn ../wsl/vulkan.surfacedual.so $V/lib64/hw/vulkan.surfacedual.so; setfattr -h -n security.selinux -v u:object_r:same_process_hal_file:s0 $V/lib64/hw/vulkan.surfacedual.so
+  # Se quita la línea del emulador: ro.hardware.vulkan lo fija vendor.sdgpu.rc según la sonda (surfacedual con GPU; 0 en modo compatible).
+  sed -i '/^ *setprop ro.hardware.vulkan /d' $V/etc/init/hw/init.ranchu.rc
+  ! grep -q 'setprop ro.hardware.vulkan' $V/etc/init/hw/init.ranchu.rc
+fi
 # El .rc del emulador fija ro.hardware.egl=emulation (libEGL de gfxstream); aquí, Mesa.
 sed -i 's|setprop ro.hardware.egl \${ro.boot.hardwareegl:-emulation}|setprop ro.hardware.egl mesa|' $V/etc/init/hw/init.ranchu.rc
 grep -q 'setprop ro.hardware.egl mesa' $V/etc/init/hw/init.ranchu.rc
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/hw/init.ranchu.rc
 # Audio comparte el dominio del composer para reutilizar su acceso a vsock.
+# Modo compatible (28/11): allocator, composer y Codec2 ya no arrancan solos (disabled; y fuera su arranque por propiedad en el .rc del
+# emulador): vendor.sdgpu.rc los inicia tras la sonda, en post-fs-data, antes de surfaceflinger (class core, en boot).
+for f in android.hardware.graphics.allocator-service.ranchu.rc hwc3.rc android.hardware.media.c2-service-goldfish.rc; do
+  sed -i 's/^\(service .*\)$/\1\n    disabled/' $V/etc/init/$f
+  [ "$(grep -c '^    disabled$' $V/etc/init/$f)" = 1 ]
+  setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/$f
+done
+sed -i '/^    start vendor.graphics.allocator.ranchu$/d' $V/etc/init/hw/init.ranchu.rc
+! grep -q '^    start vendor.graphics.allocator.ranchu$' $V/etc/init/hw/init.ranchu.rc
+cat > $V/etc/init/vendor.sdgpu.rc <<'RC'
+# La sonda decide vendor.sd.gpu_cpu (RutaA/fase4/hal/sonda). exec_start bloquea init hasta que acaba (3 s como mucho), así
+# surfaceflinger (boot) y los HAL nacen después. ro.boot.sd_gpu=cpu|gpu (androidboot.sd_gpu del bootconfig) fuerza el modo.
+service vendor.sdgpu_sonda /vendor/lib64/wsl/sdsonda
+    seclabel u:r:hal_graphics_composer_default:s0
+    user system
+    group graphics
+    oneshot
+    disabled
+    timeout_period 10
+
+on post-fs-data
+    mkdir /data/vendor/sdgpu 0770 system system
+    restorecon /data/vendor/sdgpu
+    setprop vendor.sd.gpu_force ${ro.boot.sd_gpu:-auto}
+    setprop vendor.mesa.gallium.driver d3d12
+    exec_start vendor.sdgpu_sonda
+    start vendor.graphics.allocator.ranchu
+    start vendor.hwcomposer-3
+    start android-hardware-media-c2-goldfish
+
+# vendor.sd.vk lo fija la sonda; con VULKAN=1 el .rc de abajo lo pasa a ro.hardware.vulkan.
+# Si la sonda no llegó a decidir (no arrancó o se cayó el proceso que la lleva): modo compatible, que no necesita GPU; los HAL
+# que ya nacieron sin la propiedad se reinician para leerla (su onrestart reinicia surfaceflinger).
+on boot && property:vendor.sd.gpu_cpu=
+    setprop vendor.sd.gpu_cpu 1
+    setprop vendor.mesa.gallium.driver llvmpipe
+    restart vendor.graphics.allocator.ranchu
+    restart vendor.hwcomposer-3
+    restart android-hardware-media-c2-goldfish
+
+# Hilos de llvmpipe (29/11): SurfaceFlinger y la app sumaban 16 en 8 vCPU (hipótesis, sin medir); 6 por omisión, androidboot.sd_lp=N para A/B.
+# Mesa d3d12 (modo GPU) no los usa, así que va sin condición.
+on init
+    export LP_NUM_THREADS ${ro.boot.sd_lp:-6}
+RC
+if [ "${VULKAN:-1}" = 1 ]; then
+  # Justo tras la sonda y antes de boot (surfaceflinger, apps): con GPU "surfacedual", en modo compatible 0.
+  # Y el mismo criterio para lo que anuncia el XML de permisos (preparar.sh deja honesto_surfacedual.xml y honesto_0.xml en /vendor/etc/sd).
+  sed -i 's#^    exec_start vendor.sdgpu_sonda$#&\n    setprop ro.hardware.vulkan ${vendor.sd.vk:-0}\n    mount none /vendor/etc/sd/honesto_${vendor.sd.vk:-0}.xml /vendor/etc/permissions/surfacedual_honesto.xml bind#' $V/etc/init/vendor.sdgpu.rc
+  grep -q 'honesto_' $V/etc/init/vendor.sdgpu.rc
+  grep -q 'setprop ro.hardware.vulkan' $V/etc/init/vendor.sdgpu.rc
+fi
+setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/vendor.sdgpu.rc
 cat > $V/etc/init/vendor.sdaudio.rc <<'RC'
 service vendor.sdaudio /vendor/lib64/wsl/sdaudio
     class hal
@@ -96,7 +170,7 @@ service vendor.sdaudio /vendor/lib64/wsl/sdaudio
 RC
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/vendor.sdaudio.rc
 # Densidad que SurfaceFlinger exige (pantalla 2880x1920 a 267 dpi).
-printf '\n# SurfaceDual Hyper-V\nro.sf.lcd_density=320\nro.surface_flinger.max_frame_buffer_acquired_buffers=3\n' >> $V/build.prop
+printf '\n# SurfaceDual Hyper-V\nro.sf.lcd_density=320\nro.surface_flinger.max_frame_buffer_acquired_buffers=3\nro.surface_flinger.use_content_detection_for_refresh_rate=true\nro.surface_flinger.set_idle_timer_ms=1500\nro.surface_flinger.set_touch_timer_ms=2000\n' >> $V/build.prop   # tasas 120/60/48 del composer (29/11): SF elige según contenido, baja tras 1,5 s quieto y sube al tocar
 # /dev/dxg nace 0600 root: como cualquier GPU de Android (kgsl, mali), lo abren todas las apps; SELinux limita por gpu_device.
 printf '\n# GPU de Hyper-V (dxgkrnl) y fences de D3D12 como sync_file (RutaA/fase4/sdsync_contrato.md)\n/dev/dxg                  0666   root       root\n/dev/sdsync               0666   root       root\n' >> $V/etc/ueventd.rc
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/ueventd.rc
@@ -105,6 +179,8 @@ cat >> $V/etc/selinux/vendor_file_contexts <<'FC'
 /(vendor|system/vendor)/lib64/wsl/android\.hardware\.graphics\.allocator-service\.ranchu   u:object_r:hal_graphics_allocator_default_exec:s0
 /(vendor|system/vendor)/lib64/wsl/android\.hardware\.graphics\.composer3-service\.ranchu   u:object_r:hal_graphics_composer_default_exec:s0
 /(vendor|system/vendor)/lib64/wsl/sdaudio   u:object_r:hal_graphics_composer_default_exec:s0
+/(vendor|system/vendor)/lib64/wsl/sdsonda   u:object_r:hal_graphics_composer_default_exec:s0
+/data/vendor/sdgpu(/.*)?   u:object_r:sdgpu_data_file:s0
 /dev/dxg                     u:object_r:gpu_device:s0
 /dev/sdsync                  u:object_r:gpu_device:s0
 FC

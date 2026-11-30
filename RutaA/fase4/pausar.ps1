@@ -8,5 +8,6 @@ try { & (Join-Path $PSScriptRoot 'congelar.ps1') -Accion Descongelar } catch { }
 Start-Process (Join-Path $PSScriptRoot 'host\VisorVM.exe') '--restaurar' -Wait -ErrorAction SilentlyContinue -ErrorVariable +f
 # HvCarpetas sigue vivo: que no reintente contra la VM en pausa (VmActiva, HvPuente.cs).
 $a = $null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\SurfaceDualVmActiva', [ref]$a)) { [void]$a.Reset() }
+$p0 = $null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\SurfaceDualVmPausada', [ref]$p0)) { [void]$p0.Set() }   # y el flanco de pausa para los ayudantes
 if ((Get-VM -Name $n -ErrorAction SilentlyContinue -ErrorVariable +f).State -eq 'Running') { Suspend-VM -Name $n -ErrorAction SilentlyContinue -ErrorVariable +f }
 if ($f) { $f | ForEach-Object { "{0:s} pausar.ps1: {1}" -f (Get-Date), $_ } | Add-Content (Join-Path $env:TEMP 'surfacedual_pausar.log'); exit 1 }

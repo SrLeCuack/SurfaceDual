@@ -21,6 +21,8 @@ Set-VM -Name $n -StaticMemory -ProcessorCount 8 -AutomaticCheckpointsEnabled $fa
   -AutomaticStartAction Nothing -AutomaticStopAction ShutDown   # no se enciende con Windows (RAM libre hasta que se pida); al apagar Windows, apagado ordenado (con GPU-P no hay Save)
 # GPU-PV necesita espacio MMIO para dxgkrnl (sin esto: "dxgglobal_getiospace: Unable to allocate mmio memory").
 Set-VM -Name $n -GuestControlledCacheTypes $true -LowMemoryMappedIoSpace 1GB -HighMemoryMappedIoSpace 32GB
+# 29/11: sin uso fuera (la IP sale por mDNS, no por KVP); por GUID porque el nombre sale traducido. Revertir: Enable-VMIntegrationService.
+Get-VMIntegrationService -VMName $n | Where-Object { $_.Id -match '2A34B1C2-FD73-4043-8A5B-DD2159BC743F|5CED1297-4598-4915-A5FC-AD21BB4D02A4|6C09BB55-D683-4DA0-8931-C9BF705F6480' } | Disable-VMIntegrationService
 Set-VMFirmware -VMName $n -EnableSecureBoot Off
 Set-VMComPort -VMName $n -Number 1 -Path "\\.\pipe\$tubo"
 # Ligar la partición a la Adreno (hay dos rutas particionables; la PCI VEN_QCOM es la GPU) y darle recursos (valores
