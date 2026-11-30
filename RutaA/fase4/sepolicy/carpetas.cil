@@ -17,7 +17,7 @@
 (allow sdcarpetas kmsg_device_202604 (chr_file (write open getattr)))
 (allow sdcarpetas null_device_202604 (chr_file (read write open getattr)))
 (allow sdcarpetas self (vsock_socket (create bind listen accept read write getopt setopt getattr shutdown)))
-(allow sdcarpetas self (capability (sys_admin)))
+(allow sdcarpetas self (capability (sys_admin chown dac_override)))   ; chown/dac_override: el .nomedia de ocultar()
 ; El 9p del kernel (trans=fd) lee y escribe el socket desde sus kworker (dominio kernel; medido 17/11).
 (allow kernel_202604 sdcarpetas (fd (use)))
 (allow kernel_202604 sdcarpetas (vsock_socket (read write getattr)))
@@ -31,12 +31,13 @@
 ; MediaProvider (context=...:s0:cN): sdcarpetas fija niveles que no son el suyo.
 (allow sdcarpetas labeledfs_202604 (filesystem (mount unmount relabelfrom relabelto getattr)))
 (typeattributeset mlstrustedsubject (sdcarpetas))
-(allow sdcarpetas media_rw_data_file_202604 (dir (search getattr open read mounton)))
-(allow sdcarpetas media_rw_data_file_202604 (file (getattr)))
+(allow sdcarpetas media_rw_data_file_202604 (dir (search getattr open read mounton watch write add_name remove_name)))   ; watch: inotify; el resto: .nomedia
+(allow sdcarpetas media_rw_data_file_202604 (file (getattr create open read write unlink rename setattr relabelfrom relabelto)))
 (allow sdcarpetas system_data_root_file_202604 (dir (search getattr)))
-(allow sdcarpetas media_userdir_file_202604 (dir (search getattr)))   ; /data/media (medido 17/11)
+(allow sdcarpetas media_userdir_file_202604 (dir (search getattr read watch)))   ; /data/media (medido 17/11); watch: inotify hasta que exista /data/media/0
 (allow sdcarpetas tmpfs_202604 (dir (search getattr)))
 (allow sdcarpetas mnt_vendor_file_202604 (dir (search getattr write add_name create mounton)))
+(allow sdcarpetas mnt_pass_through_file_202604 (dir (search getattr)))   ; ver si vold rehízo /mnt/pass_through sin los enlaces
 ; Escaneo de MediaStore por la shell.
 (typetransition sdcarpetas shell_exec_202604 process shell)
 (allow sdcarpetas shell_exec_202604 (file (read execute open getattr map)))

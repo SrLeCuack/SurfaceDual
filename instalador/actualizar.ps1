@@ -12,6 +12,7 @@ $Idioma = Elegir-Idioma $Idioma $false
 trap { Di "ERROR: $_" Red; Di (T 'No se terminó de actualizar. Sus apps y datos de Android no se tocaron; puede repetir Actualizar.cmd.' 'The update did not finish. Your Android apps and data were not touched; you can run Actualizar.cmd again.') Red; Salir 1 }
 Set-Location $env:SystemRoot
 $Origen = Split-Path $PSScriptRoot
+Remove-Item (Join-Path $PSScriptRoot 'actualizado.txt') -ErrorAction SilentlyContinue   # marca de terminado (abajo): al repetir, deja de valer hasta acabar otra vez
 $yo = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $hecho = Leer-Json (Join-Path $(if ($Estado) { $Estado } else { $DATOS }) 'hecho.json')
 if (-not $hecho -or -not $hecho.Launcher) { Di (T 'Surface Dual no está instalado en este equipo (o la instalación no terminó). Use Instalar.cmd.' 'Surface Dual is not installed on this PC (or the installation did not finish). Use Instalar.cmd.') Yellow; Salir 2 }
@@ -99,6 +100,9 @@ if ($imgNueva -and $imgNueva -ne (Get-Content $reciboImg -ErrorAction SilentlyCo
     }
     # preparar.sh deja los discos anteriores como *.vhdx.anterior: se borran cuando Android arranca (paso 3/4).
     $soc = [regex]::Match((Get-CimInstance Win32_Processor | Select-Object -First 1).Name, 'X[0-9][A-Z0-9-]*[0-9]').Value   # chip leído en Windows (28/11, issue #9)
+    # Precompilados de esta versión (Mesa, etc.): sin esto preparar.sh usaría los sembrados al instalar una versión anterior.
+    & wsl.exe -d $DISTRO -u root -e env SD_IDIOMA=$Idioma bash "$(Ruta-Wsl $Destino)/instalador/armar.sh" --sembrar "$(Ruta-Wsl $Destino)" | Out-Host
+    if ($LASTEXITCODE) { throw (T "No se pudieron poner los precompilados nuevos (código $LASTEXITCODE). Sus datos no se tocaron: repita Actualizar.cmd." "The new prebuilt files could not be set up (code $LASTEXITCODE). Your data was not touched: run Actualizar.cmd again.") }
     $salida = & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 SOC_WINDOWS=$soc bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh"
     $fallo = $LASTEXITCODE   # antes de cualquier otro comando
     $salida | Where-Object { $_ -match '^(aviso|ERROR)' } | ForEach-Object { Write-Host $_ }
@@ -114,6 +118,7 @@ if ($imgNueva -and $imgNueva -ne (Get-Content $reciboImg -ErrorAction SilentlyCo
 }
 
 # También si quedó una copia *.anterior sin comprobar (una vez anterior no se pudo encender): se comprueba y se borra (Codex).
+$ok = $true   # sin pantalla de inicio que poner, nada que repetir
 if (($apkCambia -or (Get-ChildItem $f4 -Filter '*.vhdx.anterior' -ErrorAction SilentlyContinue)) -and -not $SinAndroid) {
   Di (T '  3/4 Actualizar la pantalla de inicio de Android (Android se enciende un momento por detrás)...' '  3/4 Updating the Android home screen (Android starts briefly in the background)...')
   $ok = $false; $listo = $false
@@ -130,6 +135,8 @@ if (($apkCambia -or (Get-ChildItem $f4 -Filter '*.vhdx.anterior' -ErrorAction Si
   elseif ($viejos) { Di (T "  Android se rearmó, pero no se pudo comprobar que arranca. Ábralo como siempre: si arranca bien, repita Actualizar.cmd para terminar (pone la pantalla de inicio y borra la copia anterior). Si no arranca, ejecute instalador\Diagnostico.cmd y escríbanos: su disco anterior quedó guardado en $f4 (*.vhdx.anterior)." "  Android was rebuilt, but it could not be checked that it starts. Open it as usual: if it starts fine, run Actualizar.cmd again to finish (it installs the home screen and deletes the previous copy). If it does not start, run instalador\Diagnostico.cmd and contact us: your previous disk was kept in $f4 (*.vhdx.anterior).") Yellow }
 } else { Di (T '  3/4 La pantalla de inicio de Android ya está al día.' '  3/4 The Android home screen is already up to date.') }
 
+# Marca de terminado en la carpeta de origen: la Bandeja borra las que bajó a %TEMP% solo con ella (y 10 min después).
+if ($ok) { Set-Content (Join-Path $PSScriptRoot 'actualizado.txt') $vNueva -Encoding ascii -ErrorAction SilentlyContinue }
 Di (T '  4/4 Volver a abrir el icono de Surface Dual...' '  4/4 Reopening the Surface Dual icon...')
 # Con explorer.exe se abre como la persona, sin administrador (si no, luego no podría cerrar sus propios ayudantes).
 if (-not $SinAndroid) { Start-Process explorer.exe "`"$(Join-Path $Destino 'F2\build\emulator\Bandeja.exe')`"" }

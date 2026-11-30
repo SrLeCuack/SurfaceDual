@@ -3,11 +3,12 @@
 # root, deja todo lo que necesita RutaA/fase4/preparar.sh sin nada del equipo de origen y lo lanza (arranque.vhdx + android.vhdx).
 #   SD_LICENCIA_GOOGLE=ACEPTO bash armar.sh [raíz]   raíz = carpeta de instalación (por omisión, la de encima de instalador/)
 #   bash armar.sh --simular [raíz]                     solo dice qué pasos haría y cuáles ya están hechos; no cambia nada
+#   bash armar.sh --sembrar [raíz]                    solo vuelve a sembrar los precompilados (lo usa actualizar.ps1)
 #   bash armar.sh --prueba <dir> [raíz]               solo c) y d) hacia <dir> con el zip local y compara con lo de este equipo
 # Variables: SD_REHACER=1 rehace android.vhdx de fábrica (borra los datos de Android); SD_ADB_DIR = carpeta .android de Windows.
 set -euo pipefail
 MODO=real P=
-case "${1:-}" in --simular) MODO=simular; shift;; --prueba) MODO=prueba; P=${2:?falta el directorio de prueba}; shift 2;; esac
+case "${1:-}" in --simular) MODO=simular; shift;; --sembrar) MODO=sembrar; shift;; --prueba) MODO=prueba; P=${2:?falta el directorio de prueba}; shift 2;; esac
 R=$(cd "${1:-$(dirname "$0")/..}" && pwd); D=$R/instalador
 IMGZ=$R/F2/imagenes/arm64-v8a-37.0_r08.zip; IMG=$R/F2/imagenes/android-37/arm64-v8a
 IMG_URL=https://dl.google.com/android/repository/sys-img/google_apis_playstore/arm64-v8a-37.0_r08.zip
@@ -109,13 +110,13 @@ ndk_haz() {
   extraer "$NDK/android-ndk-r27c-linux.zip" "$NDK" $NDKP/sysroot/ $NDKP/lib/clang/
   touch "$NDK/android-ndk-r27c/.sd_extraido"; rm "$NDK/android-ndk-r27c-linux.zip"
 }
-VA=/opt/fase4/video/mesa/build
+VA=/opt/fase4/video/mesa26/build
 siembra_haz() {
   [ -f "$R/precompilados.tar.zst" ] || { t "ERROR: falta $R/precompilados.tar.zst (lo crea empaquetar.ps1)" "ERROR: $R/precompilados.tar.zst is missing (empaquetar.ps1 creates it)"; exit 1; }
   zstd -dcq "$R/precompilados.tar.zst" | tar -x -C /
   # video/compilar_android.sh llama siempre a ninja en el árbol de Mesa VA; el real lleva rutas de la máquina de origen y
   # aquí recompilaría contra un NDK que no existe. Con el driver ya sembrado como salida "phony", ninja no tiene trabajo.
-  # shortcut: no recompila el driver VA; para hacerlo en destino, borrar $VA y sembrar /opt/fase4/video/mesa/src completo.
+  # shortcut: no recompila el driver VA; para hacerlo en destino, borrar $VA y sembrar /opt/fase4/video/mesa26/src completo.
   [ -f $VA/build.ninja ] || printf 'build src/gallium/targets/va/libgallium_drv_video.so: phony\n' > $VA/build.ninja
   touch /opt/.sd_sembrado
 }
@@ -131,6 +132,8 @@ armado_haz() {
   [ -f "$F4/arranque.vhdx" ] && [ -f "$F4/android.vhdx" ] || { t "ERROR: preparar.sh terminó sin arranque.vhdx y android.vhdx" "ERROR: preparar.sh finished without arranque.vhdx and android.vhdx"; exit 1; }
 }
 
+# Al actualizar, los precompilados cambian (p. ej. Mesa 26 en /opt/mesa26) y la marca de f) es de la versión anterior.
+[ "$MODO" != sembrar ] || { siembra_haz; exit 0; }
 if [ "$MODO" = prueba ]; then   # en seco: zip local, sin red, todo dentro de $P; compara con lo que ya hay en este equipo
   mkdir -p "$P"; P=$(cd "$P" && pwd); IMG=$P/imagen/arm64-v8a; INITRD=$P/initrd_whpx_base; VSD=$P/vsd/src
   verificar "$IMGZ" $IMG_TAM $IMG_SHA && echo "zip: tamaño y SHA-1 correctos" || { echo "zip: NO casa"; exit 1; }

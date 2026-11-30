@@ -29,11 +29,29 @@ static class Avisos
     static Globo globo;
 
     /// <summary>Cuándo toca la siguiente ventana: 15 min después de la última o, si cae antes, a la hora de la alarma.</summary>
-    internal static DateTime Proxima(DateTime ultima, long alarmaMs)
+    internal static DateTime Proxima(DateTime ultima, long alarmaMs, int minutos = 15)
     {
-        DateTime v = ultima.AddMinutes(15), a = Epoca.AddMilliseconds(Math.Max(0, Math.Min(alarmaMs, 4102444800000)));
+        DateTime v = ultima.AddMinutes(minutos), a = Epoca.AddMilliseconds(Math.Max(0, Math.Min(alarmaMs, 4102444800000)));
         return a > ultima && a < v ? a : v;
     }
+
+    // Pantalla de Windows apagada: nadie mira, la ventana se salta (como con la sesión bloqueada). Aviso de GUID_CONSOLE_DISPLAY_STATE (0 apagada).
+    static volatile bool pantallaOff;
+    delegate uint AvisoPantalla(IntPtr contexto, uint tipo, IntPtr ajuste);
+    [StructLayout(LayoutKind.Sequential)] struct Suscripcion { public AvisoPantalla Llamada; public IntPtr Contexto; }
+    [DllImport("powrprof.dll")] static extern uint PowerSettingRegisterNotification(ref Guid ajuste, uint flags, ref Suscripcion destino, out IntPtr registro);
+    static Suscripcion suscripcion;   // vive todo el proceso: Windows llama a su delegado
+    static void VigilarPantalla()
+    {
+        var g = new Guid("6FE69556-704A-47A0-8F24-C28D936FDA47"); IntPtr r;
+        suscripcion.Llamada = (c, tipo, p) => { if (tipo == 0x8013) pantallaOff = Marshal.ReadInt32(p, 20) == 0; return 0; };   // PBT_POWERSETTINGCHANGE: el estado va en el byte 20
+        PowerSettingRegisterNotification(ref g, 2 /* DEVICE_NOTIFY_CALLBACK */, ref suscripcion, out r);
+    }
+
+    // Con batería baja (<20 %) o Ahorro de energía y sin cargador, ventanas cada 45 min en vez de 15. Los 25 s de ventana no cambian (GMS los necesita).
+    [StructLayout(LayoutKind.Sequential)] struct EstadoEnergia { public byte Linea, Banderas, Porcentaje, Ahorro; public int Vida, Total; }
+    [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out EstadoEnergia e);
+    static int Espera() { EstadoEnergia e; return GetSystemPowerStatus(out e) && e.Linea == 0 && (e.Ahorro == 1 || e.Porcentaje < 20) ? 45 : 15; }   // Porcentaje 255 = desconocido: no cuenta como baja
 
     /// <summary>Valida y descifra una línea "aviso": null si no cumple el formato (frontera de confianza: viene de Android).</summary>
     internal static string[] Leer(string l)
@@ -67,6 +85,7 @@ static class Avisos
     {
         visor = f; visible = esVisible; estadoVm = estado; mostrarAndroid = mostrar; reconectar = reconectarLauncher;
         reloj.Tick += (s, e) => Tic();
+        VigilarPantalla();
         Microsoft.Win32.SystemEvents.SessionSwitch += (s, e) =>
         {
             if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock) { bloqueada = true; Cortar(); }
@@ -94,7 +113,7 @@ static class Avisos
     // Por hora real (como el apagado automático): si la Surface duerme, el temporizador no avanza; por eso 60 s como mucho.
     static void Programar()
     {
-        double falta = ((enVentana ? fin : Proxima(ultima, Interlocked.Read(ref alarmaMs))) - DateTime.UtcNow).TotalMilliseconds;
+        double falta = ((enVentana ? fin : Proxima(ultima, Interlocked.Read(ref alarmaMs), Espera())) - DateTime.UtcNow).TotalMilliseconds;
         reloj.Interval = (int)Math.Max(1000, Math.Min(60000, falta));
         reloj.Start();
     }
@@ -109,9 +128,9 @@ static class Avisos
         {
             if (ahora >= fin) { enVentana = false; ultima = ahora; estadoVm(9); Anotar("ventana fin"); }
         }
-        else if (ahora >= Proxima(ultima, Interlocked.Read(ref alarmaMs)))
+        else if (ahora >= Proxima(ultima, Interlocked.Read(ref alarmaMs), Espera()))
         {
-            if (bloqueada) ultima = ahora;   // se salta; al desbloquear, la siguiente
+            if (bloqueada || pantallaOff) ultima = ahora;   // se salta (sin sesión o sin pantalla); la siguiente, a su hora
             else
             {
                 enVentana = true; fin = ahora.AddSeconds(25); tope = ahora.AddSeconds(75);
@@ -151,7 +170,7 @@ static class Avisos
     static void Mostrar(string[] a)
     {
         int q;
-        if (visible() || mostrados.Contains(a[0])) return;   // con Android delante ya se ve allí
+        if (visible() || pantallaOff || mostrados.Contains(a[0])) return;   // con Android delante ya se ve allí
         if (SHQueryUserNotificationState(out q) != 0 || q != 5) return;   // no molestar, pantalla completa o presentación: se reintenta en la siguiente ventana
         mostrados.Add(a[0]);
         if (enVentana) { DateTime f = DateTime.UtcNow.AddSeconds(8); fin = f > tope ? tope : f > fin ? f : fin; }   // tras una ráfaga suelen venir más

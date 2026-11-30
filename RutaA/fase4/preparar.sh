@@ -96,7 +96,12 @@ rm -f $V/etc/init/bluetooth-service-default.rc $V/etc/vintf/manifest/bluetooth-s
 # Solo del emulador: la cámara "ranchu" (tubería de QEMU; queda la emulada de google y cameraserver para la cámara futura)
 # y bt_vhci_forwarder (puente virtio del HAL de BT, ya quitado). Procesos residentes que no hacen nada en Hyper-V.
 rm -f $V/etc/init/android.hardware.camera.provider.ranchu.rc $V/etc/vintf/manifest/android.hardware.camera.provider.ranchu.xml
-sed -i '/^service bt_vhci_forwarder /,/^$/d' $V/etc/init/hw/init.ranchu.rc; grep -c bt_vhci_forwarder $V/etc/init/hw/init.ranchu.rc | grep -qx 0
+sed -i '/^service bt_vhci_forwarder /,/^\S/{/^\S/!d;/^service bt_vhci_forwarder /d}' $V/etc/init/hw/init.ranchu.rc; grep -c bt_vhci_forwarder $V/etc/init/hw/init.ranchu.rc | grep -qx 0
+# Arranque en frío: sin dlkm_loader (lsmod vacío: ningún módulo en uso; los de /vendor/lib/modules son del kernel del emulador), sin modprobe de zram
+# (zram va integrada, CONFIG_ZRAM=y) y sin goldfish-logcat (escribe en /dev/hvc1, que Hyper-V no tiene).
+# Un servicio acaba en la siguiente línea sin sangría (sección nueva), no en la primera vacía: "/,/^$/" borraba hasta el final si faltaba.
+sed -i -e '/^    start vendor.dlkm_loader$/d' -e '/^    exec u:r:modprobe:s0 -- .* zram.ko$/d' -e '/^service goldfish-logcat /,/^\S/{/^\S/!d;/^service goldfish-logcat /d}' $V/etc/init/hw/init.ranchu.rc
+grep -cE '^    start vendor\.dlkm_loader$|zram\.ko$|goldfish-logcat' $V/etc/init/hw/init.ranchu.rc | grep -qx 0   # "! grep" no pararía con set -e
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/hw/init.ranchu.rc
 grep -c fstab.hyperv $V/etc/init/hw/init.ranchu.rc
 # El composer propio también crea la pantalla táctil por /dev/uinput (uhid:uhid 0660): grupo uhid.
@@ -146,9 +151,38 @@ setfattr -n security.selinux -v u:object_r:vendor_idc_file:s0 $V/usr/idc/Surface
 # El overlay de conectividad del emulador declara "eth0;11,12,14;;" (sin NOT_RESTRICTED=13): red restringida que nunca
 # es la predeterminada. Sin él, Android usa sus valores por omisión (eth\d sin restricciones).
 rm -f $V/overlay/goldfish_overlay_connectivity_google.apk
-# Reglas SELinux propias (RutaA/fase4/sepolicy/*.cil): al quitar la precompilada, init compila la política con ellas.
+# Reglas SELinux propias (RutaA/fase4/sepolicy/*.cil) y política precompilada con ellas (G3, 30/11): sin ella init compilaba la
+# política en cada arranque (357 ms, consola serie). Mismo secilc que init (el de system: bionic aarch64, corre en WSL ARM64),
+# mismas entradas y opciones (system/core/init/selinux.cpp; -c 30 = su SEPOLICY_VERSION: da el tamaño exacto de /sys/fs/selinux/policy).
+# Los .sha256 son los de system, system_ext y product de esta imagen: si no casan, init la ignora y compila como antes.
 cat "$F"/sepolicy/*.cil >> $V/etc/selinux/vendor_sepolicy.cil
-rm -f $V/etc/selinux/precompiled_sepolicy $V/etc/selinux/precompiled_sepolicy.*.sha256
+SP=$W/secilc; umount $SP/m 2>/dev/null || true   # un armado cortado pudo dejar system.img montado: rm -rf lo borraría por dentro
+mountpoint -q $SP/m && { echo "ERROR: $SP/m sigue montado y no se pudo desmontar (rm -rf lo borraría por dentro). Desmóntelo (umount -l $SP/m) y vuelva a armar." >&2; exit 1; }
+trap 'umount $SP/m 2>/dev/null || true' EXIT
+rm -rf $SP; mkdir -p $SP/m $SP/in $SP/system/bin/bootstrap $SP/system/lib64/bootstrap
+SUPER=$(( $(sgdisk -i 2 "$IMG/system.img" | awk '/First sector/{print $3}') * 512 ))
+for p in system system_ext product; do
+  mount -o loop,ro,$(python3 $F/lp_particiones.py "$IMG/system.img" $SUPER | awk -v n=$p '$1==n{print "offset=" $2 ",sizelimit=" $3}') "$IMG/system.img" $SP/m
+  if [ $p = system ]; then cp -r $SP/m/system/etc/selinux $SP/in/system; cp $SP/m/system/bin/secilc $SP/system/bin/
+    cp $SP/m/system/bin/bootstrap/linker64 $SP/system/bin/bootstrap/; cp $SP/m/system/lib64/bootstrap/lib{c,m,dl}.so $SP/system/lib64/bootstrap/
+  else cp -r $SP/m/etc/selinux $SP/in/$p; fi
+  umount $SP/m
+done
+VER=$(cat $V/etc/selinux/plat_sepolicy_vers.txt); GV=$(cat $V/etc/selinux/genfs_labels_version.txt)
+cp $V/etc/selinux/plat_pub_versioned.cil $V/etc/selinux/vendor_sepolicy.cil $V/odm/etc/selinux/odm_sepolicy.cil $SP/in/
+C="/in/system/plat_sepolicy.cil -m -M true -G -N -c 30 /in/system/mapping/$VER.cil -o /pol -f /fc"
+for f in system/mapping/$VER.compat.cil system_ext/system_ext_sepolicy.cil system_ext/mapping/$VER.cil system_ext/mapping/$VER.compat.cil \
+         product/product_sepolicy.cil product/mapping/$VER.cil plat_pub_versioned.cil vendor_sepolicy.cil odm_sepolicy.cil system/plat_sepolicy_genfs_$GV.cil; do
+  [ ! -f $SP/in/$f ] || C="$C /in/$f"
+done
+chroot $SP /system/bin/secilc $C 2>$SP/err || { cat $SP/err; echo "ERROR: secilc no compiló la política SELinux (vendor_sepolicy.cil + sepolicy/*.cil)"; exit 1; }
+cat $SP/pol > $V/etc/selinux/precompiled_sepolicy   # cat conserva la etiqueta del archivo del vendor
+for p in plat:system system_ext:system_ext product:product; do
+  cat $SP/in/${p#*:}/${p%:*}_sepolicy_and_mapping.sha256 > $V/etc/selinux/precompiled_sepolicy.${p%:*}_sepolicy_and_mapping.sha256
+done
+# Etiqueta explícita, la de sus vecinos: un .sha256 que no existía en el vendor nace sin xattr.
+for f in $V/etc/selinux/precompiled_sepolicy*; do setfattr -n security.selinux -v "$(getfattr --only-values -n security.selinux $V/etc/selinux/plat_sepolicy_vers.txt)" $f; done
+trap - EXIT; rm -rf $SP
 # Video por software: el mapper sube cada cuadro YUV a su textura con D3D12 dentro de mediaswcodec, que corre con seccomp.
 # Lo que le falta a su lista lo mide hal/gralloc/prueba_yuv seccomp (16/11: fcntl); mediaswcodec añade este archivo.
 printf 'fcntl: 1\n' > $V/etc/seccomp_policy/mediaswcodec.policy
@@ -191,7 +225,8 @@ pares.pop('boot_devices', None)
 pares.pop('selinux', None)   # imagen user: init lo ignora y SELinux queda en enforcing (medido 17/11); no aparentar otra cosa
 if os.environ.get('SD_GPU') in ('cpu', 'gpu'): pares['sd_gpu'] = os.environ['SD_GPU']   # 28/11: fuerza el modo de GPU (sonda); sin esto la sonda decide
 pares.update({'boot_part_uuid': '58f96366-3c87-4bc2-add4-e423a556e2fd', 'fstab_suffix': 'hyperv', 'hardware': 'surfacedual',
-              'verifiedbootstate': 'orange', 'console': 'ttyAMA0'})
+              'verifiedbootstate': 'orange', 'console': 'ttyAMA0',
+              'debug.sf.nobootanimation': '1'})   # sin animación: init.surfacedual.rc copia ro.boot.* a debug.sf.nobootanimation (lo que lee SurfaceFlinger)
 # Número de serie: el REAL de la Surface donde se instala (Win32_BIOS, usuario 18/11), leído en cada armado; nunca va al repo
 # (solo /opt/fase4). Sin serie válido (BIOS vacía, "To be filled", ceros) queda el ya guardado o uno propio SD+12 hex.
 sn = '/opt/fase4/serialno'
@@ -219,8 +254,9 @@ mkfs.vfat -F 32 -C $D/efi.img $((P / 2)) >/dev/null; export MTOOLS_SKIP_CHECK=1
 # loglevel=1: el kernel solo escribe en la consola serie pánicos/alertas. Con loglevel=5 su hilo pr/ttyAMA-1 gastaba 3-9 % de
 # un núcleo en reposo (cada carácter del PL011 es una salida al hipervisor; medido 17/11); dmesg/logcat lo siguen teniendo
 # todo y la shell de la consola (servicio console) sigue igual. Para depurar el arranque por la serie: loglevel=5 (o 7).
-# ptrace_scope=0: nuestro kernel (config de WSL) trae Yama, que el kernel de Android no tiene (stock_android14-6.1.config:
-# "CONFIG_SECURITY_YAMA is not set"); con Yama en 1 el proceso hijo de Netflix no podía hacer ptrace a la app (su protección) y la app se mataba.
+# Historia: con Yama en 1 Netflix no podía hacer ptrace a su app y se cerraba; iba sysctl.kernel.yama.ptrace_scope=0, hoy sobra (kernel_android.sh lo quita: sin /proc/sys/kernel/yama).
+# rcupdate.rcu_expedited=1 (ronda 4, 30/11): los synchronize_rcu del arranque no esperan un periodo de gracia normal (con HZ 100,
+# decenas de ms cada uno): pantalla usable -2,4 s (14,23 -> 11,76 s, mediana de 15+15 arranques). surfacedual.rc lo apaga al terminar.
 # hv_utils.timesync_implicit=1 (R2): el reloj de Android se para con la VM en pausa y Hyper-V no manda la orden de sincronizar al
 # reanudar (drivers/hv/hv_util.c: "the sync flag may not always be sent on resume"); así la muestra de hora siguiente (cada ~5 s)
 # lo pone en hora si va 5 s o más atrasado. Sin código en Windows ni despertares nuevos.
@@ -230,7 +266,7 @@ terminal_input serial console
 terminal_output serial console
 set timeout=0
 search --no-floppy --file --set=root /Image
-linux /Image console=ttyAMA0,115200 rdinit=/init.stock bootconfig loglevel=1 printk.devkmsg=on sysctl.kernel.yama.ptrace_scope=0 hv_utils.timesync_implicit=1
+linux /Image console=ttyAMA0,115200 rdinit=/init.stock bootconfig loglevel=1 printk.devkmsg=on hv_utils.timesync_implicit=1 rcupdate.rcu_expedited=1
 initrd /ramdisk.img
 boot
 CFG
@@ -264,7 +300,7 @@ dd if=$W/vendor_hv.erofs of=$A bs=4096 seek=$((VO / 4096)) conv=notrunc status=n
 # (RutaA/fase4/kernel_ashmem) ya no hace falta: con memfd sin memfd_class se rompían las colas FMQ del audio.
 # Offsets de super: RutaA/fase4/lp_particiones.py. Se genera una vez (caché en $W).
 SO=803209216; SMAX=142467072
-SEV=50   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
+SEV=55   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
 [ "$(cat $W/system_ext_hv.version 2>/dev/null)" = $SEV ] || rm -f $W/system_ext_hv.erofs
 if [ ! -f $W/system_ext_hv.erofs ]; then
   dd if=$A of=/tmp/se.erofs bs=1M iflag=skip_bytes,count_bytes skip=$SO count=$SMAX status=none
@@ -287,8 +323,10 @@ if [ ! -f $W/system_ext_hv.erofs ]; then
   # quedaba "unauthorized" (19/11, 1 de 2). El script del vendor solo copia si falta el archivo: ya no hace nada. Antes: quedó
   # vacío cuando la clave no llegaba al bootconfig; sin él PRODUCCION=1 da "unauthorized". Aquí (dominio init, antes que el
   # post-fs-data del vendor); desde el .rc del vendor no puede (vendor_init: denegado).
+  # rcu_expedited 0 al acabar el arranque: el modo expedito (rcupdate.rcu_expedited=1) interrumpe a todos los núcleos en cada periodo de gracia; en uso gasta batería.
+  # Respaldo a los 90 s por si boot_completed no llega: surfacedual_rcu duerme y al pararse init lo escribe (shell y su transición desde init son los del servicio console de AOSP: sin reglas nuevas).
   # Agente con grupo shell: escribe sus temporales en /data/local/tmp (shell:shell 0771) sin CAP_DAC_OVERRIDE (SELinux 17/11).
-  printf 'on early-init\n    setprop persist.sys.disable_rescue true\n    setprop ro.lmk.psi_partial_stall_ms 200\n    setprop service.sf.prime_shader_cache 0\n\non boot\n    setprop persist.traced.enable 0\n    stop traced_probes\n    stop traced\n    write /sys/power/wake_lock surfacedual\n    write /proc/sys/vm/swappiness 100\n    write /proc/sys/vm/page-cluster 0\n    setprop persist.settings.large_screen_opt.enabled true\n    setprop service.adb.listen_addrs vsock:5555\n    start adbd\n\nservice surfacedual_agente /system/bin/app_process /system_ext/framework Agente --escuchar 4449\n    class main\n    user root\n    group root shell\n    disabled\n    seclabel u:r:surfacedual_agente:s0\n    setenv CLASSPATH /system_ext/framework/surfacedual_agente.dex\n\non property:sys.boot_completed=1\n    start surfacedual_agente\n\non post-fs-data\n    mkdir /data/misc/adb 02750 system shell\n    write /data/misc/adb/adb_keys ${ro.boot.qemu.adb.pubkey}\n    chown system shell /data/misc/adb/adb_keys\n    chmod 0640 /data/misc/adb/adb_keys\n' > /tmp/se/etc/init/surfacedual.rc
+  printf 'on early-init\n    setprop persist.sys.disable_rescue true\n    setprop ro.lmk.psi_partial_stall_ms 200\n    setprop service.sf.prime_shader_cache 0\n\non boot\n    setprop persist.traced.enable 0\n    stop traced_probes\n    stop traced\n    write /sys/power/wake_lock surfacedual\n    write /proc/sys/vm/swappiness 100\n    write /proc/sys/vm/page-cluster 0\n    start surfacedual_rcu\n    setprop persist.settings.large_screen_opt.enabled true\n    setprop service.adb.listen_addrs vsock:5555\n    start adbd\n\nservice surfacedual_agente /system/bin/app_process /system_ext/framework Agente --escuchar 4449\n    class main\n    user root\n    group root shell\n    disabled\n    seclabel u:r:surfacedual_agente:s0\n    setenv CLASSPATH /system_ext/framework/surfacedual_agente.dex\n\non property:sys.boot_completed=1\n    start surfacedual_agente\n    write /sys/kernel/rcu_expedited 0\n    stop surfacedual_rcu\n\nservice surfacedual_rcu /system/bin/sh -c "sleep 90"\n    user shell\n    group shell\n    seclabel u:r:shell:s0\n    oneshot\n    disabled\n\non property:init.svc.surfacedual_rcu=stopped\n    write /sys/kernel/rcu_expedited 0\n\non post-fs-data\n    mkdir /data/misc/adb 02750 system shell\n    write /data/misc/adb/adb_keys ${ro.boot.qemu.adb.pubkey}\n    chown system shell /data/misc/adb/adb_keys\n    chmod 0640 /data/misc/adb/adb_keys\n' > /tmp/se/etc/init/surfacedual.rc
   # GWP_ASAN=1 (imagen de pruebas): GWP-ASan de bionic muestrea TODAS las asignaciones de este proceso (guarda páginas): el
   # tombstone de una escritura fuera de límites / uso tras liberar dice quién fue, no solo quién liberó. Propiedades de
   # libc (bionic gwp_asan_wrappers): sample_rate.<proceso>, process_sampling.<proceso>, max_allocs.<proceso>. Va antes del setfattr (sed -i recrea el archivo).
@@ -316,12 +354,14 @@ dd if=$W/system_ext_hv.erofs of=$A bs=4096 seek=$((SO / 4096)) conv=notrunc stat
 # Teléfono y Mensajes fuera de la imagen (E19, pedido del usuario 17/11): sin módem no sirven; antes solo pm disable-user.
 # product se rehace una vez (caché por PEV) quitando sus dos carpetas; lo demás queda igual (loop + cp -a conserva etiquetas).
 PO=945815552; PMAX=1691279360
-PEV=6   # subir al cambiar lo que se quita de product o la identidad
+PEV=7   # subir al cambiar lo que se quita de product o la identidad
 [ "$(cat $W/product_hv.version 2>/dev/null)" = $PEV ] || rm -f $W/product_hv.erofs
 if [ ! -f $W/product_hv.erofs ]; then
   dd if=$A of=/tmp/pr.erofs bs=1M iflag=skip_bytes,count_bytes skip=$PO count=$PMAX status=none
   rm -rf /tmp/pr /tmp/pr_mnt; mkdir -p /tmp/pr_mnt; mount -o loop,ro /tmp/pr.erofs /tmp/pr_mnt; cp -a /tmp/pr_mnt /tmp/pr; umount /tmp/pr_mnt; rm -f /tmp/pr.erofs
   rm -rf /tmp/pr/priv-app/GoogleDialer /tmp/pr/priv-app/PrebuiltBugle
+  # Animación de arranque de Google fuera (30/11): la intro es la del Visor (debug.sf.nobootanimation=1); A/B 5+5 arranques: 1,24 s más lenta.
+  rm -f /tmp/pr/media/bootanimation.zip /tmp/pr/media/bootanimation-dark.zip
   # Identidad: la de la imagen (sdk_gphone64_arm64/emu64a, el emulador de Google que ES este sistema), sin cambiarla.
   # Circle to Search: con ella abre de forma estable; con marca/modelo/huella "SurfaceDual" la app de Google lo cerraba al
   # instante (medido 18/11, F7/plan/cts_notas.md; la comprobación interna de Google no se conoce). El nombre "Surface Dual" se ve por Ajustes (settings global device_name).

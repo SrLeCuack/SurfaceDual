@@ -455,6 +455,7 @@ static class HvAudio
             {
                 using (var socket = new Socket((AddressFamily)34, SocketType.Stream, (ProtocolType)1))
                 {
+                    socket.SetSocketOption((SocketOptionLevel)1, (SocketOptionName)1, 1000);   // HVSOCKET_CONNECT_TIMEOUT: un connect temprano cuelga 30 s
                     socket.Connect(new HvEndPoint(vm, service));
                     body(socket);
                 }

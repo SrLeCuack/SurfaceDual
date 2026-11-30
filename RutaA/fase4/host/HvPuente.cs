@@ -26,8 +26,12 @@ class HvEndPoint : EndPoint
 static class VmActiva
 {
     static readonly EventWaitHandle aviso = new EventWaitHandle(true, EventResetMode.ManualReset, @"Local\SurfaceDualVmActiva");
-    // Antes de reintentar: ms con la VM corriendo; en pausa, nada hasta que se reanude (60 s de tope por si el Visor murió).
-    public static void Reintentar(int ms) { if (aviso.WaitOne(0)) Thread.Sleep(ms); else aviso.WaitOne(60000); }
+    // Antes de reintentar: ms con la VM corriendo; en pausa, nada hasta que se reanude (10 min de tope por si el Visor murió).
+    public static bool Corriendo { get { return aviso.WaitOne(0); } }
+    static readonly EventWaitHandle pausa = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\SurfaceDualVmPausada");   // en señal con la VM en pausa (lo pone el Visor)
+    public static void EsperarPausa() { pausa.WaitOne(); }   // bloquea sin despertares hasta el flanco de pausa
+    public static void EsperarReanudar() { aviso.WaitOne(); }   // bloquea sin despertares hasta que el Visor reanude
+    public static void Reintentar(int ms) { if (aviso.WaitOne(0)) Thread.Sleep(ms); else aviso.WaitOne(600000); }
 }
 
 static class HvPuente
@@ -50,11 +54,20 @@ static class HvPuente
         while (true)
         {
             var c = l.AcceptSocket();
-            var h = new Socket((AddressFamily)34, SocketType.Stream, (ProtocolType)1);   // HV_PROTOCOL_RAW
-            try { h.Connect(new HvEndPoint(vm, servicio)); }
-            catch (SocketException e) { Console.WriteLine("hv_sock: " + e.SocketErrorCode); c.Close(); h.Close(); continue; }
-            new Thread(() => { Copiar(c, h); }) { IsBackground = true }.Start();
-            new Thread(() => { Copiar(h, c); c.Close(); h.Close(); }) { IsBackground = true }.Start();
+            // Un hilo por cliente: un adb temprano no bloquea a los demás mientras su connect espera.
+            new Thread(() =>
+            {
+                Socket h = null;
+                try
+                {
+                    h = new Socket((AddressFamily)34, SocketType.Stream, (ProtocolType)1);   // HV_PROTOCOL_RAW
+                    h.SetSocketOption((SocketOptionLevel)1, (SocketOptionName)1, 1000);   // HVSOCKET_CONNECT_TIMEOUT: sin él cuelga 30 s
+                    h.Connect(new HvEndPoint(vm, servicio));
+                }
+                catch (Exception e) { Console.WriteLine("hv_sock: " + e.Message); c.Close(); if (h != null) h.Close(); return; }   // en un hilo, una excepción suelta tumbaría el puente
+                new Thread(() => { Copiar(c, h); }) { IsBackground = true }.Start();
+                new Thread(() => { Copiar(h, c); c.Close(); h.Close(); }) { IsBackground = true }.Start();
+            }) { IsBackground = true }.Start();
         }
     }
 }

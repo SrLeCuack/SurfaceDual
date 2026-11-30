@@ -66,20 +66,23 @@ static partial class Bandeja
             return p;
         }
 
+        byte[] crudo = new byte[256], informe = new byte[64]; readonly ushort[] usosBuf = new ushort[32];   // solo el hilo de la ventana
         void Leer(IntPtr h)
         {
             int cab = IntPtr.Size == 8 ? 24 : 16;   // RAWINPUTHEADER
             uint tam = 0; GetRawInputData(h, 0x10000003, null, ref tam, (uint)cab);   // RID_INPUT
-            var b = new byte[tam];
+            if (crudo.Length < tam) crudo = new byte[tam];   // búferes de la clase: sin asignaciones por evento (el toque manda cientos por segundo)
+            var b = crudo;
             if (GetRawInputData(h, 0x10000003, b, ref tam, (uint)cab) != tam || BitConverter.ToUInt32(b, 0) != 2) return;   // RIM_TYPEHID
             var p = Datos(IntPtr.Size == 8 ? (IntPtr)BitConverter.ToInt64(b, 8) : (IntPtr)BitConverter.ToInt32(b, 8));
             if (p == null) return;
             uint largo = BitConverter.ToUInt32(b, cab), veces = BitConverter.ToUInt32(b, cab + 4);
             int ahora = Environment.TickCount;
-            var usos = new ushort[32];
+            var usos = usosBuf;
             for (uint r = 0; r < veces; r++)
             {
-                var inf = new byte[largo]; Array.Copy(b, cab + 8 + r * largo, inf, 0, largo);
+                if (informe.Length < largo) informe = new byte[largo];
+                var inf = informe; Array.Copy(b, cab + 8 + r * largo, inf, 0, largo);
                 // Contact Count: en modo híbrido solo el primer informe del cuadro lo trae (los demás, 0) y las ranuras sobrantes
                 // van a cero; sin él, una ranura vacía con Id 0 "levantaría" al dedo 0 (revisión Codex; Microsoft, packet reporting modes).
                 uint cc; if (HidP_GetUsageValue(0, 0x0D, 0, 0x54, out cc, p.Pp, inf, largo) == Bien && cc > 0) quedan = (int)cc;

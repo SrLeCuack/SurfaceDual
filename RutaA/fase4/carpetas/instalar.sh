@@ -7,7 +7,8 @@ NDKT=$S/herramientas/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64
 clang --target=aarch64-linux-android35 --sysroot="$NDKT/sysroot" -resource-dir="$NDKT/lib/clang/18" -mno-outline-atomics -std=c11 \
   -O2 -Wall -Wextra -fPIE -pie -fuse-ld=lld -rtlib=compiler-rt "$F/sdcarpetas.c" -o "$V/bin/sdcarpetas"
 setfattr -n security.selinux -v u:object_r:sdcarpetas_exec:s0 "$V/bin/sdcarpetas"
-# Arranca con /data/media/0 ya descifrado (FBE); HvCarpetas.exe se conecta cuando quiera (sdcarpetas solo escucha).
+# Arranca antes que system_server (zygote-start) para tener el 9P listo y montarlo en cuanto /data/media/0 se descifre (FBE),
+# antes del escaneo de MediaProvider al montar el volumen. HvCarpetas.exe se conecta cuando quiera (sdcarpetas solo escucha).
 cat > "$V/etc/init/sdcarpetas.rc" <<'RC'
 service sdcarpetas /vendor/bin/sdcarpetas
     class main
@@ -17,7 +18,7 @@ service sdcarpetas /vendor/bin/sdcarpetas
     seclabel u:r:sdcarpetas:s0
     stdio_to_kmsg
 
-on property:sys.user.0.ce_available=true
+on zygote-start
     start sdcarpetas
 RC
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 "$V/etc/init/sdcarpetas.rc"

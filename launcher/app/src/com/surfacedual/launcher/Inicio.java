@@ -157,6 +157,7 @@ public class Inicio extends Activity {
         super.onCreate(b);
         // Android cambió de idioma con la app viva: paneles, asa e isla guardan textos ya pintados; el sistema relanza el inicio entero
         if (!Idioma.AL_NACER.equals(java.util.Locale.getDefault().getLanguage())) { android.os.Process.killProcess(android.os.Process.myPid()); return; }
+        if (!getSystemService(android.os.UserManager.class).isUserUnlocked()) { esperarDesbloqueo(); return; }
         previa = new Configuration(getResources().getConfiguration());
         AWindows.escuchar(this);
         prefs = getSharedPreferences("inicio", MODE_PRIVATE);
@@ -170,6 +171,7 @@ public class Inicio extends Activity {
         WallpaperManager.getInstance(this).addOnColorsChangedListener(fondoCambio, Vidrio.principal);
         widgets = new Widgets(this);
         discover = new Discover(this);
+        discover.alIniciar();   // el enlace (proceso del puente + Google, ~1 s) arranca mientras se cargan las apps; onStart ya lo encuentra enlazado
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
@@ -183,9 +185,27 @@ public class Inicio extends Activity {
         cargarApps();
         mostrar();
         instancia = this;
-        widgets.porOmision();
         Borde.de(this).actualizar();
         panelDe(getIntent());
+    }
+
+    /** Direct boot: Android abre el inicio con el usuario 0 aún bloqueado (FBE) y prefs, widgets y apps viven en CE.
+     *  Mientras tanto solo el fondo (prefs == null marca este estado); al desbloquear se rehace por el camino normal. */
+    BroadcastReceiver alDesbloquear;
+    void esperarDesbloqueo() {
+        getWindow().setDecorFitsSystemWindows(false);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> { });
+        alDesbloquear = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) { desbloqueado(); } };
+        registerReceiver(alDesbloquear, new IntentFilter(Intent.ACTION_USER_UNLOCKED), RECEIVER_NOT_EXPORTED);
+        if (getSystemService(android.os.UserManager.class).isUserUnlocked()) desbloqueado();   // se desbloqueó antes de registrar
+    }
+    void desbloqueado() {
+        if (alDesbloquear == null) return;   // una sola vez
+        unregisterReceiver(alDesbloquear);
+        alDesbloquear = null;
+        recreate();
     }
 
     static void fuentes(Context c) {
@@ -197,7 +217,7 @@ public class Inicio extends Activity {
     }
 
     // Cajón (ALL_APPS o el que pidió Paneles), modo edición (prueba por adb) o el botón de inicio.
-    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); panelDe(i); }
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); if (prefs != null) panelDe(i); }
 
     /** Panel pedido desde este mismo proceso (OrdenPanel, Paneles). No va como extra del Intent: Inicio está exportada y
      *  cualquier app podría abrir paneles saltándose el permiso DUMP de OrdenPanel (revisión Gemini 17/11). */
@@ -217,10 +237,10 @@ public class Inicio extends Activity {
         }
     }
 
-    @Override protected void onStart() { super.onStart(); iniciada = true; widgets.reconciliar(); widgets.host.startListening(); discover.alIniciar(); }
-    @Override protected void onStop() { iniciada = false; widgets.host.stopListening(); discover.alParar(); super.onStop(); }
-    @Override protected void onResume() { super.onResume(); resumida = true; discover.estado(3); refrescarRecientesDock(); }
-    @Override protected void onPause() { resumida = false; asentar(); discover.estado(1); super.onPause(); }
+    @Override protected void onStart() { super.onStart(); if (prefs == null) return; iniciada = true; widgets.reconciliar(); widgets.host.startListening(); widgets.porOmision(); discover.alIniciar(); }
+    @Override protected void onStop() { if (prefs != null) { iniciada = false; widgets.host.stopListening(); discover.alParar(); } super.onStop(); }
+    @Override protected void onResume() { super.onResume(); if (prefs == null) return; resumida = true; discover.estado(3); refrescarRecientesDock(); }
+    @Override protected void onPause() { if (prefs != null) { resumida = false; asentar(); discover.estado(1); } super.onPause(); }
 
     /** Un deslizamiento de páginas a medias (pausa, giro, panel abierto) termina en una página, nunca entre dos. */
     void asentar() {
@@ -229,6 +249,7 @@ public class Inicio extends Activity {
         carril.soltar(0);
     }
     @Override protected void onActivityResult(int pedido, int res, Intent datos) {
+        if (prefs == null) { super.onActivityResult(pedido, res, datos); return; }   // aún bloqueado (arranque directo): no hay vistas ni widgets
         if (pedido == PEDIR_VOZ) {
             List<String> r = datos == null ? null : datos.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
             if (res == RESULT_OK && r != null && !r.isEmpty() && buscarCajon != null) buscarCajon.setText(r.get(0));
@@ -238,6 +259,7 @@ public class Inicio extends Activity {
         if (!widgets.resultado(pedido, res)) super.onActivityResult(pedido, res, datos);
     }
     @Override protected void onDestroy() {
+        if (prefs == null) { if (alDesbloquear != null) unregisterReceiver(alDesbloquear); super.onDestroy(); return; }
         if (instancia == this) instancia = null;
         if (menuActual != null) menuActual.dismiss();
         WallpaperManager.getInstance(this).removeOnColorsChangedListener(fondoCambio);
@@ -249,6 +271,7 @@ public class Inicio extends Activity {
     Configuration previa;
     @Override public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
+        if (prefs == null) return;
         asentar();
         // Solo el tema (claro/oscuro) u otros que no cambian el tamaño: el inicio no depende de ellos y rehacerlo cerraba la
         // hoja de Ajustes abierta (17/11). Se rehace al girar o cambiar tamaño/densidad.
@@ -281,22 +304,25 @@ public class Inicio extends Activity {
         if (cajon != null) cerrarCajon();
     }
 
-    // shortcut: etiquetas e iconos se cargan en el hilo principal; pasarlo a un hilo si con muchas apps el arranque tarda
+    // Etiquetas e iconos en paralelo (el hilo principal espera): al desbloquear, ~30 iconos uno tras otro con la CPU llena de
+    // BOOT_COMPLETED eran la mayor parte de los 536-715 ms de onCreate (ronda 3).
     void cargarApps() {
+        long t0 = SystemClock.uptimeMillis();
         PackageManager pm = getPackageManager();
         List<ResolveInfo> lista = pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
-        apps.clear();
-        for (ResolveInfo r : lista) {
-            if (r.activityInfo.packageName.equals(getPackageName())) continue;
+        List<App> nuevas = lista.parallelStream().filter(r -> !r.activityInfo.packageName.equals(getPackageName())).map(r -> {
             App a = new App();
             a.pkg = r.activityInfo.packageName;
             a.comp = new ComponentName(a.pkg, r.activityInfo.name);
             a.nombre = r.loadLabel(pm).toString();
-            a.icono = iconoUniforme(r.loadIcon(pm));
-            apps.add(a);
-        }
+            a.icono = iconoUniforme(r.loadIcon(pm).mutate());   // mutate: dos actividades de una app comparten el estado del icono entre hilos
+            return a;
+        }).collect(java.util.stream.Collectors.toList());
+        apps.clear();
+        apps.addAll(nuevas);
         Collator col = Collator.getInstance(new Locale("es"));
         apps.sort((x, y) -> col.compare(x.nombre, y.nombre));
+        Log.i("inicio", "apps en " + (SystemClock.uptimeMillis() - t0) + " ms");
     }
 
     App buscar(String pkg) {
@@ -1827,6 +1853,7 @@ public class Inicio extends Activity {
      */
     boolean cortina;   // el gesto de bajar sobre el inicio lleva el panel de avisos con el dedo (Paneles.tiron)
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        if (prefs == null) return super.dispatchTouchEvent(e);
         int accion = e.getActionMasked();
         toqueX = e.getRawX(); toqueY = e.getRawY();
         int slop = ViewConfiguration.get(this).getScaledTouchSlop();
@@ -1983,7 +2010,7 @@ public class Inicio extends Activity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         // Escribir con el cajón cerrado lo abre y busca (como Inicio de Windows).
-        if (e.getAction() == KeyEvent.ACTION_DOWN && cajon == null && hoja == null && e.isPrintingKey() && !e.isCtrlPressed()) {
+        if (prefs != null && e.getAction() == KeyEvent.ACTION_DOWN && cajon == null && hoja == null && e.isPrintingKey() && !e.isCtrlPressed()) {
             abrirCajon();
             buscarCajon.requestFocus();
         }

@@ -6,7 +6,7 @@ bibliotecas de Microsoft o Qualcomm: eso lo descarga el instalador de su fuente 
 | Componente | Origen | Licencia |
 |---|---|---|
 | `RutaA/fase4/Image-android` (kernel de Linux) | github.com/microsoft/WSL2-Linux-Kernel, etiqueta `linux-msft-wsl-6.18.58.1`, con la configuración y los cambios de `RutaA/fase4/kernel_*` y `kernel_android.sh` (incluidos) | GPL-2.0. La fuente completa es esa etiqueta pública más los archivos incluidos. |
-| Mesa (libEGL, libGLESv2, libgallium_dri, driver VA) | gitlab.freedesktop.org/mesa/mesa 25.2.8 con parches propios | MIT |
+| Mesa (libEGL, libGLESv2, libgallium_dri, driver VA) | gitlab.freedesktop.org/mesa/mesa 26.3.1 con parches propios | MIT |
 | DirectX-Headers | github.com/microsoft/DirectX-Headers | MIT |
 | libdrm | gitlab.freedesktop.org/mesa/drm | MIT |
 | `bootconfig` | herramienta del kernel de Linux (tools/bootconfig) | GPL-2.0 |

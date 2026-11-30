@@ -37,14 +37,25 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
             Application.Run();
             return;
         }
+        if (a.Length > 2 && a[0] == "/probar-actualizacion")   // prueba: <json local> <versión instalada> [manual]; no ejecuta Actualizar.cmd
+        {
+            pruebaJson = a[1]; VersionInstalada = a[2]; ui = new Control(); ui.CreateControl();
+            BuscarActualizacion(a.Length > 3);
+            var fin = new System.Windows.Forms.Timer { Interval = 300000 };
+            fin.Tick += (s, e) => Application.Exit();
+            fin.Start();
+            Application.Run();
+            return;
+        }
         bool entrar = a.Length > 0 && a[0] == "/entrar";
         bool primera;
         var unica = new Mutex(true, "SurfaceDualBandeja", out primera);
         var pedido = new EventWaitHandle(false, EventResetMode.AutoReset, "SurfaceDualEntrar");
         if (!primera) { if (entrar) pedido.Set(); return; }   // ya hay una Bandeja: que ella abra Android
         RestaurarGestos(); RestaurarWindows();
+        ThreadPool.QueueUserWorkItem(_ => { try { LimpiarDescargas(); } catch (Exception) { } });   // restos de actualizaciones (Actualizar.cs)
 
-        var icono = new NotifyIcon { Icon = Icono(), Text = "Surface Dual", Visible = true };
+        var icono = aviso = new NotifyIcon { Icon = Icono(), Text = "Surface Dual", Visible = true };
         var menu = new ContextMenuStrip();
         menu.Items.Add(Idioma.T("Abrir Android", "Open Android"), null, (s, e) => Entrar());
         menu.Items.Add(Idioma.T("Apagar Android", "Shut down Android"), null, (s, e) => Apagar());
@@ -68,11 +79,12 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
                        : est == EstadoAndroid.Suspendido ? Idioma.T("Surface Dual: Android en pausa (ocupa " + MemoriaEnUsoGB + " GB)", "Surface Dual: Android is paused (uses " + MemoriaEnUsoGB + " GB)")
                        : est == EstadoAndroid.Encendiendo ? Idioma.T("Surface Dual: Android encendiendo", "Surface Dual: Android is starting") : Idioma.T("Surface Dual: Android activo", "Surface Dual: Android is running");
         };
+        menu.Items.Add(Idioma.T("Buscar actualizaciones", "Check for updates"), null, (s, e) => BuscarActualizacion(true));
         menu.Items.Add(Idioma.T("Salir", "Exit"), null, (s, e) => { icono.Visible = false; Application.Exit(); });
         icono.ContextMenuStrip = menu;
         icono.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) PanelRapido.Alternar(); };   // panel rápido (Panel.cs)
 
-        var ui = new Control(); ui.CreateControl();   // para volver al hilo de la interfaz desde la espera del aviso
+        ui = new Control(); ui.CreateControl();   // para volver al hilo de la interfaz desde la espera del aviso
         new Thread(() => { while (pedido.WaitOne()) ui.BeginInvoke((Action)Entrar); }) { IsBackground = true }.Start();
         var postura = new Postura();   // quitar/poner el teclado (o doblarlo) cambia de sistema
         var tresDedos = new TresDedos();   // 3 dedos quietos ~0,7 s también cambia de sistema (Gesto.cs, issue #7)
@@ -94,16 +106,20 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
         new Thread(() =>
         {
             foreach (string a in c.GetConsumingEnumerable())
+            {
                 try
                 {
                     Process.Start(new ProcessStartInfo("powershell", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden " + a)
                         { WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true }).WaitForExit();
                 }
                 catch { }
+                Interlocked.Decrement(ref pendientes);
+            }
         }) { IsBackground = true }.Start();
         return c;
     }
-    static void Script(string nombre) { cola.Add("-File \"" + Path.Combine(Fase4, nombre) + "\""); }
+    static int pendientes;   // scripts en cola o en marcha (EncenderYa no se cuela delante de, p. ej., un apagar.ps1)
+    static void Script(string nombre, string args = "") { Interlocked.Increment(ref pendientes); cola.Add("-File \"" + Path.Combine(Fase4, nombre) + "\"" + args); }
 
     // Hyper-V: con el VisorVM residente vivo, el cambio es un aviso (~0,1 s); si no, el script en frío (arranca VM y visor).
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
@@ -161,6 +177,7 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
 
     static void Entrar()
     {
+        BuscarActualizacion(false);   // en segundo plano y tras el arranque (Actualizar.cs)
         if (AvisarVisorVM(true)) return;
         // En frío: primero el Visor (su pantalla de carga sale al instante, con el permiso de ponerse delante que da el
         // toque del usuario) y después encender la VM; antes el script encendía primero y no se veía nada ~10 s (16/11).
@@ -171,7 +188,51 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
             try { Process.Start(Path.Combine(Fase4, "host", "VisorVM.exe")); }
             catch (Exception ex) { Trace.WriteLine("VisorVM: " + ex.Message); }   // iniciar.ps1 lo intenta de nuevo
         }
-        Script("iniciar.ps1");
+        string desde = EncenderYa();
+        Script("iniciar.ps1", desde == null ? "" : " -Desde " + desde);
+    }
+
+    // Atajo del arranque en frío (ronda 4): PowerShell tarda ~0,87 s en llegar a Start-VM; por WMI, ~20 ms. Solo cuando
+    // iniciar.ps1 haría exactamente lo mismo (sin cerrojo, >= 24 GB, VM apagada con la memoria que él pondría); si no, o ante
+    // cualquier error, nada: lo hace iniciar.ps1 como siempre. Devuelve la hora del encendido para iniciar.ps1 -Desde.
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    class MemoriaEstado { public uint dwLength = 64, carga; public ulong total, libre, a, b, c, d, e; }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx([System.Runtime.InteropServices.In, System.Runtime.InteropServices.Out] MemoriaEstado m);
+    static string EncenderYa()
+    {
+        try
+        {
+            if (Volatile.Read(ref pendientes) != 0) return null;
+            var c = new FileInfo(Path.Combine(Fase4, "actualizando"));   // el cerrojo de iniciar.ps1, con su misma caducidad de 1 h
+            if (c.Exists && c.LastWriteTime > DateTime.Now.AddHours(-1)) return null;
+            var m = new MemoriaEstado();   // lo mismo que TotalPhysicalMemory de iniciar.ps1 (medido: idénticos); con menos, él congela Windows antes
+            if (!GlobalMemoryStatusEx(m) || m.total / (double)(1L << 30) < 24) return null;
+            object tope = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "MemoriaVmGB", null);
+            if (tope != null && !(tope is int && (int)tope > 0)) return null;   // texto, QWORD o <= 0: PowerShell los lee distinto que MemoriaAndroidGB
+            using (var s = new System.Management.ManagementObjectSearcher(@"root\virtualization\v2",
+                "SELECT CreationClassName, Name, EnabledState FROM Msvm_ComputerSystem WHERE ElementName='SurfaceDualAndroid'"))
+            using (var vms = s.Get())
+            {
+                if (vms.Count != 1) return null;
+                foreach (System.Management.ManagementObject vm in vms)
+                {
+                    if (Convert.ToUInt16(vm["EnabledState"]) != 3) return null;   // solo apagada
+                    using (var q = new System.Management.ManagementObjectSearcher(@"root\virtualization\v2",
+                        "SELECT VirtualQuantity FROM Msvm_MemorySettingData WHERE InstanceID LIKE 'Microsoft:" + vm["Name"] + "%'"))   // la configuración activa (las de instantáneas llevan otro GUID)
+                    using (var mem = q.Get())
+                    {
+                        if (mem.Count != 1) return null;
+                        foreach (System.Management.ManagementObject x in mem)
+                            if (Convert.ToUInt64(x["VirtualQuantity"]) != (ulong)MemoriaAndroidGB * 1024) return null;   // el primer peldaño de la escalera de iniciar.ps1
+                    }
+                    string desde = DateTime.Now.ToString("o");
+                    uint r = Convert.ToUInt32(vm.InvokeMethod("RequestStateChange", new object[] { (ushort)2, null, null }));   // 2 = encender; no se espera al trabajo
+                    return r == 0 || r == 4096 ? desde : null;
+                }
+            }
+        }
+        catch (Exception ex) { Trace.WriteLine("EncenderYa: " + ex.Message); }
+        return null;
     }
 
     static void Salir() { if (!AvisarVisorVM(false)) Script("pausar.ps1"); }
@@ -272,13 +333,16 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
         Action<bool, bool> fin;
         bool respondida;
         readonly CheckBox recordar;
+        System.Windows.Forms.Timer limite;   // parado al responder: ni un tic más tras cerrarse (la ventana TOPMOST no sobrevive a su respuesta)
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x8; return p; } }   // WS_EX_TOPMOST
 
-        public static void Mostrar(string titulo, string texto, string si, string no, Action<bool, bool> fin)
+        // aviso = true: sin "Recordar mi elección" y 60 s para leerlo (aviso de versión nueva).
+        public static void Mostrar(string titulo, string texto, string si, string no, Action<bool, bool> fin, bool aviso = false)
         {
+            if (aviso && actual != null) return;   // no tapa una pregunta del teclado: el aviso vuelve en la próxima sesión
             if (actual != null) { actual.recordar.Checked = false; actual.Responder(false); }   // sustituida: no cuenta como respuesta ni se recuerda
-            actual = new Pregunta(titulo, texto, si, no, fin);
+            actual = new Pregunta(titulo, texto, si, no, fin, aviso);
             actual.Show();
         }
 
@@ -288,7 +352,7 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int t);
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmGetColorizationColor(out uint c, out bool opaco);
 
-        Pregunta(string titulo, string texto, string si, string no, Action<bool, bool> fin)
+        Pregunta(string titulo, string texto, string si, string no, Action<bool, bool> fin, bool aviso)
         {
             this.fin = fin;
             float e; using (var g = CreateGraphics()) e = g.DpiX / 96f;   // escala de la pantalla (p. ej. 2 en la Surface)
@@ -300,12 +364,12 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
             uint c; bool op; Color acento = DwmGetColorizationColor(out c, out op) == 0 ? Color.FromArgb(255, Color.FromArgb((int)c)) : Color.FromArgb(0x00, 0x5F, 0xB8);
 
             int ancho = px(480), margen = px(24), altoPie = px(80), altoBoton = px(40);
-            string[] lineas = texto.Split('\n');
+            string[] lineas = texto.Split(new[] { '\n' }, 2);   // título y, debajo, el resto (puede tener varias líneas)
             var fTitulo = new Font("Segoe UI Variable Display", 20f * e, FontStyle.Bold, GraphicsUnit.Pixel);
             var fTexto = new Font("Segoe UI Variable Text", 14f * e, GraphicsUnit.Pixel);
             var cuerpo = lineas.Length > 1 ? lineas[1] : "";
             int altoCuerpo = cuerpo == "" ? 0 : TextRenderer.MeasureText(cuerpo, fTexto, new Size(ancho - 2 * margen, 0), TextFormatFlags.WordBreak).Height;
-            int alto = margen + px(28) + px(8) + altoCuerpo + px(16) + px(24) + margen + altoPie;
+            int alto = margen + px(28) + px(8) + altoCuerpo + px(16) + (aviso ? 0 : px(24)) + margen + altoPie;
 
             Text = titulo; FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; ShowInTaskbar = false;
             var pantalla = Screen.PrimaryScreen.Bounds;
@@ -315,7 +379,7 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
             Controls.Add(new Label { Text = lineas[0], Font = fTitulo, ForeColor = tinta, AutoSize = false, Bounds = new Rectangle(margen, y, ancho - 2 * margen, px(28)) });
             y += px(36);
             if (cuerpo != "") { Controls.Add(new Label { Text = cuerpo, Font = fTexto, ForeColor = tenue, Bounds = new Rectangle(margen, y, ancho - 2 * margen, altoCuerpo) }); y += altoCuerpo + px(16); }
-            recordar = new CheckBox { Text = Idioma.T("Recordar mi elección", "Remember my choice"), Font = fTexto, ForeColor = tinta, Bounds = new Rectangle(margen, y, ancho - 2 * margen, px(24)) };
+            recordar = new CheckBox { Visible = !aviso, Text = Idioma.T("Recordar mi elección", "Remember my choice"), Font = fTexto, ForeColor = tinta, Bounds = new Rectangle(margen, y, ancho - 2 * margen, px(24)) };
             Controls.Add(recordar);
             var zonaPie = new Panel { BackColor = pie, Bounds = new Rectangle(0, alto - altoPie, ancho, altoPie) };
             int anchoBoton = (ancho - 2 * margen - px(8)) / 2, yb = (altoPie - altoBoton) / 2;
@@ -326,7 +390,7 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
             bSi.Click += (s, ev) => Responder(true);
             bNo.Click += (s, ev) => Responder(false);
             zonaPie.Controls.Add(bSi); zonaPie.Controls.Add(bNo); Controls.Add(zonaPie);
-            var limite = new System.Windows.Forms.Timer { Interval = 15000 };
+            limite = new System.Windows.Forms.Timer { Interval = aviso ? 60000 : 15000 };
             limite.Tick += (s, e) => { limite.Stop(); recordar.Checked = false; Responder(false); };   // sin respuesta: se queda y no se recuerda
             limite.Start();
         }
@@ -371,7 +435,7 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
         void Responder(bool aceptar)
         {
             if (respondida) return;
-            respondida = true;
+            respondida = true; if (limite != null) { limite.Stop(); limite.Dispose(); }
             if (actual == this) actual = null;
             bool r = recordar.Checked;
             Close();

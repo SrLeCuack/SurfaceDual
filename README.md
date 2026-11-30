@@ -15,11 +15,12 @@ It is an alternative to Windows Subsystem for Android (WSA), which Microsoft dis
 ## What it does
 
 - **Keyboard off = Android, keyboard on = Windows.** When you go back to Windows, Android is paused.
-  Measured: resume Android 0.1 s, pause it 4.9 s, cold boot 33-36 s.
+  Measured: resume Android 0.1 s, pause it 4.9 s, cold boot about 10 s until Android is usable (it was 34 s before 1.0.22).
 - **GPU-accelerated graphics** (the Snapdragon's Adreno, shared with Windows) and **hardware video decoding** inside Android.
 - **Google Play**, with your Google account and regular apps.
 - **Vulkan 1.2** for games and 3D apps (Unity/Unreal games, emulators, video and AI apps that prefer it), on the real
-  Adreno GPU: 3DMark Wild Life runs to the end ("Maxed Out"). Mobile textures (ETC2/ASTC) are supported.
+  Adreno GPU: 3DMark Wild Life runs to the end ("Maxed Out"). Mobile textures (ETC2/ASTC) are supported. Graphics use
+  Mesa 26.3.1 (since 1.0.22).
 - **Battery-minded display:** it switches by itself between 120, 60 and 48 Hz, and only the parts of the screen that change
   are sent to Windows.
 - **Reading mode** for manga, manhwa and books: a quick-settings button that drops the display to 48 Hz while the page is still,
@@ -79,6 +80,11 @@ In this reading test, Android used **38 % less** power than Edge on Windows. You
 (or `instalador\Actualizar.cmd`). It notices Surface Dual is already installed and only replaces the programs and the
 Android home screen. Your Android apps and data stay as they are. If the new version changes something inside Android,
 it shuts Android down once and rebuilds it (5-10 minutes), still keeping your apps and data.
+
+**Automatic updates (since 1.0.22):** when you switch to Android, Surface Dual checks GitHub and tells you about a new
+version and what's new. "Update now" downloads the official `.zip`, checks its SHA256 against the one GitHub publishes and
+runs `Actualizar.cmd`. You can also check by hand with "Check for updates" in the tray panel or the tray icon menu.
+Coming from 1.0.21 or earlier? Update by hand this one time with `Actualizar.cmd`.
 
 The installer, Android and Surface Dual's own programs (tray icon, viewer, home screen, quick settings) all use the
 language you choose. It installs to `C:\SurfaceDual`. If it stops, open `Instalar.cmd` again and it resumes where

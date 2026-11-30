@@ -1,6 +1,8 @@
 ﻿# Android en Hyper-V (Ruta A): arranca o reanuda la VM y abre el Visor (pantalla + toque + teclado) y el audio.
 # Volver a Windows: pausar.ps1 (la VM queda en pausa: 0 % de CPU y reanuda al instante).
 # Requisitos: VM armada (wsl -u root -e bash RutaA/fase4/preparar.sh) y el usuario en "Administradores de Hyper-V".
+# -Desde: la Bandeja ya encendió la VM por WMI a esa hora (Bandeja.EncenderYa): se sigue como tras un Start-VM propio.
+param([string]$Desde)
 $ErrorActionPreference = 'Stop'
 $n = 'SurfaceDualAndroid'; $h = Join-Path $PSScriptRoot 'host'
 # El actualizador está rearmando Android (cambia sus discos): no se enciende. Un cerrojo de más de 1 h es de un corte: no vale.
@@ -17,22 +19,30 @@ if ($ramGB -lt 24) { try { & (Join-Path $PSScriptRoot 'congelar.ps1') -Accion Co
 trap { try { & (Join-Path $PSScriptRoot 'congelar.ps1') -Accion Descongelar } catch { }; break }   # Android no arrancó: Windows, tal como estaba
 $vm = Get-VM -Name $n -ErrorAction SilentlyContinue
 if (-not $vm) { & (Join-Path $PSScriptRoot 'crear_vm.ps1') -Segundos 2 | Out-Null; $vm = Get-VM -Name $n }
-switch ($vm.State) {
+# Encendiéndose (la Bandeja la encendió): se espera a que arranque o falle (sin memoria, permisos) y se sigue por la rama que toque.
+# Con Uptime > 0 ya corre (sale con el 18500): Get-VM sigue diciendo 'Starting' ~4 s más, hasta que acaba el trabajo WMI (medido 30/11).
+for ($i = 0; $vm.State -eq 'Starting' -and -not $vm.Uptime.Ticks -and $i -lt 300; $i++) { Start-Sleep -Milliseconds 100; $vm = Get-VM -Name $n }
+switch ($(if ($vm.State -eq 'Starting' -and $vm.Uptime.Ticks) { 'Running' } else { $vm.State })) {
   'Paused' { Resume-VM -Name $n }
-  'Running' { if ($vm.Uptime.TotalSeconds -lt 60) { $frio = (Get-Date).AddSeconds(-$vm.Uptime.TotalSeconds - 1) } }   # otra llamada mientras arranca: espera igual
+  # 30 s encendiéndose sin llegar a correr: otro Start-VM sobre una VM en transición no ayuda; se sale como en un fallo de encendido.
+  'Starting' { Get-Process VisorVM -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Process (Join-Path $h 'VisorVM.exe') '--restaurar' -Wait; throw "La VM sigue encendiéndose tras 30 s (estado $($vm.State), Uptime 0)" }
+  'Running' {
+    if ($Desde) { $frio = [datetime]$Desde; $arrancada = $true; Set-ItemProperty 'HKCU:\Software\SurfaceDual' MemoriaActualGB ([int]($vm.MemoryStartup / 1GB)) -Type DWord -ErrorAction SilentlyContinue }   # para el panel
+    elseif ($vm.Uptime.TotalSeconds -lt 60) { $frio = (Get-Date).AddSeconds(-$vm.Uptime.TotalSeconds - 1) }   # otra llamada mientras arranca: espera igual
+  }
   default {
-    # Tras un rearme (preparar.sh cambia android.vhdx por uno nuevo) el disco pierde el permiso de la VM y Start-VM da "Acceso
-    # denegado" (19/11). Se da el mismo que pone Hyper-V; repetirlo no cambia nada. Y los registros de %TEMP% no crecen sin tope.
-    Get-VMHardDiskDrive -VMName $n | ForEach-Object { icacls $_.Path /grant "NT VIRTUAL MACHINE\$($vm.Id.Guid):(R,W)" | Out-Null }
-    Get-Item "$env:TEMP\visorvm_*.log", "$env:TEMP\surfacedual_*.log" -ErrorAction SilentlyContinue | Where-Object Length -gt 1MB | Remove-Item -ErrorAction SilentlyContinue
-    # 29/11: KVP, VSS y Guest Service sin uso (la IP sale por mDNS); por GUID (el nombre sale traducido). Vale también para VMs ya creadas. Revertir: Enable-VMIntegrationService.
-    Get-VMIntegrationService -VMName $n | Where-Object { $_.Id -match '2A34B1C2-FD73-4043-8A5B-DD2159BC743F|5CED1297-4598-4915-A5FC-AD21BB4D02A4|6C09BB55-D683-4DA0-8931-C9BF705F6480' } | Disable-VMIntegrationService -ErrorAction SilentlyContinue
     # Memoria según la del equipo (20/11). Android usa 2,9 GB en reposo y 3,8 GB con 8 apps + vídeo (17/11). Con 32 GB, 8 (o 6
     # si no caben). Con 16 GB, 6: con 8, a Windows le quedaban ~8 GB y con el navegador usaba el disco como memoria (congelamientos
     # de un probador). Sin memoria libre Hyper-V no arranca (OutOfMemory, medido con 4 GB libres): se avisa, se "duerme" la memoria
     # de los programas de Windows que no se usan (pasa a disco; siguen abiertos) y se reintenta; si tampoco, aviso claro.
-    $en = (Get-ItemProperty 'HKCU:\Software\SurfaceDual' -ErrorAction SilentlyContinue).Idioma -eq 'en'
-    function Aviso([string]$es, [string]$ing, [int]$seg) { [void](New-Object -ComObject WScript.Shell).Popup($(if ($en) { $ing } else { $es }), $seg, 'Surface Dual', 64) }
+    function Aviso([string]$es, [string]$ing, [int]$seg) { $en = (Get-ItemProperty 'HKCU:\Software\SurfaceDual' -ErrorAction SilentlyContinue).Idioma -eq 'en'; [void](New-Object -ComObject WScript.Shell).Popup($(if ($en) { $ing } else { $es }), $seg, 'Surface Dual', 64) }
+    # Tras un rearme (preparar.sh cambia android.vhdx por uno nuevo) el disco pierde el permiso de la VM y Start-VM da "Acceso
+    # denegado" (19/11): ante un fallo que no sea de memoria se da el mismo que pone Hyper-V y se reintenta una vez (H1: fuera del
+    # camino normal; el texto del error cambia con el idioma y la versión, por eso no se filtra por él).
+    function Encender { try { Start-VM -Name $n } catch { if ($acl -or (Falta)) { throw }; $script:acl = $true; $e = $_
+        # icacls falló: no hay permiso que reponer, se reintentaría a ciegas; sube el error original de Start-VM
+        Get-VMHardDiskDrive -VMName $n | ForEach-Object { icacls $_.Path /grant "NT VIRTUAL MACHINE\$($vm.Id.Guid):(R,W)" | Out-Null; if ($LASTEXITCODE) { throw $e } }; Start-VM -Name $n } }
+    $acl = $false
     # 25/11 (issue #2 de BeShO-ShO, Surface Pro 11 de 16 GB, 2 días de uso): con 6 GB a Windows le quedaban ~60 MB, una llamada
     # de Meet se congeló y Google Play cayó dentro del controlador D3D12 de Qualcomm (la memoria de la GPU de Android sale de la
     # RAM de Windows); con 4 GB, sin fallos. Android usa 2,9-3,8 GB (medido 17/11). Así: 4 GB con menos de 24 GB, 8 con 32;
@@ -44,8 +54,8 @@ switch ($vm.State) {
     $frio = Get-Date; $arrancada = $false; $fallo = $null; $memoria = $false
     foreach ($intento in 1, 2) {
       foreach ($gb in $tam) {
-        Set-VM -Name $n -MemoryStartupBytes ($gb * 1GB)
-        try { Start-VM -Name $n; $arrancada = $true; Set-ItemProperty 'HKCU:\Software\SurfaceDual' MemoriaActualGB $gb -Type DWord -ErrorAction SilentlyContinue; break } catch { $fallo = $_ }   # para el panel
+        if ($vm.MemoryStartup -ne $gb * 1GB) { Set-VM -Name $n -MemoryStartupBytes ($gb * 1GB); $vm = Get-VM -Name $n }   # solo si cambia (medido: 157 ms contra 53 ms de mirar)
+        try { Encender; $arrancada = $true; Set-ItemProperty 'HKCU:\Software\SurfaceDual' MemoriaActualGB $gb -Type DWord -ErrorAction SilentlyContinue; break } catch { $fallo = $_ }   # para el panel
       }
       $memoria = -not $arrancada -and (Falta)   # otro fallo (no de memoria): ni liberar ni culpar a la memoria (revisión Codex)
       if (-not $memoria -or $intento -eq 2) { break }
@@ -60,10 +70,10 @@ switch ($vm.State) {
       if ($memoria) { Aviso "No hay memoria suficiente para Android ($($tam[-1]) GB). Cierre algunos programas (por ejemplo, pestañas del navegador) u otras máquinas virtuales (Docker, Windows Sandbox, el modo Cowork de Claude) y vuelva a intentarlo." "There is not enough memory for Android ($($tam[-1]) GB). Close some programs (for example, browser tabs) or other virtual machines (Docker, Windows Sandbox, Claude's Cowork mode) and try again." 0 }
       throw $fallo
     }
-    # Si este arranque se cuelga en GRUB (ver vigilar_arranque.ps1), lo corta y arranca otra vez; aparte, para no retener a la Bandeja.
-    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $PSScriptRoot 'vigilar_arranque.ps1')`"", '-Desde', $frio.ToString('o')
   }
 }
+# Si este arranque se cuelga en GRUB (ver vigilar_arranque.ps1), lo corta y arranca otra vez; aparte, para no retener a la Bandeja.
+if ($arrancada) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $PSScriptRoot 'vigilar_arranque.ps1')`"", '-Desde', $frio.ToString('o') }
 $id = (Get-VM -Name $n).Id.Guid
 # VM corriendo: los ayudantes que esperaban la reanudación (VmActiva, HvPuente.cs) reintentan ya.
 $p0 = $null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\SurfaceDualVmPausada', [ref]$p0)) { [void]$p0.Reset() }   # primero el flanco de pausa (VmPausada, HvPuente.cs)
@@ -106,5 +116,10 @@ foreach ($a in 'HvAudio', 'HvCamara', 'HvSensores', 'HvCarpetas', 'HvMdns') {
   }
   $arg = @{}; if ($a -ne 'HvMdns') { $arg.ArgumentList = $id }
   if (-not $bien) { Start-Process (Join-Path $h "$a.exe") @arg -WindowStyle Hidden }
+}
+if ($arrancada) {   # H1: con Android ya arrancando, no antes de Start-VM. Los registros de %TEMP% no crecen sin tope.
+  Get-Item "$env:TEMP\visorvm_*.log", "$env:TEMP\surfacedual_*.log" -ErrorAction SilentlyContinue | Where-Object Length -gt 1MB | Remove-Item -ErrorAction SilentlyContinue
+  # 29/11: KVP, VSS y Guest Service sin uso (la IP sale por mDNS); por GUID (el nombre sale traducido). Vale también para VMs ya creadas. Revertir: Enable-VMIntegrationService.
+  Get-VMIntegrationService -VMName $n | Where-Object { $_.Id -match '2A34B1C2-FD73-4043-8A5B-DD2159BC743F|5CED1297-4598-4915-A5FC-AD21BB4D02A4|6C09BB55-D683-4DA0-8931-C9BF705F6480' -and $_.Enabled } | Disable-VMIntegrationService -ErrorAction SilentlyContinue
 }
 if ($residente) { $e = $null; $o = $null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\SurfaceDualVisorVM.Ocultar', [ref]$o)) { [void]$o.Reset() }; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\SurfaceDualVisorVM.Mostrar', [ref]$e)) { [void]$e.Set() } }   # residente oculto

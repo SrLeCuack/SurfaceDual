@@ -15,7 +15,39 @@
 
 #define SLOG(p, ...) __android_log_print(p, "SurfaceDual", __VA_ARGS__)
 constexpr char DIR[] = "/data/vendor/sdgpu", PENDIENTE[] = "/data/vendor/sdgpu/pendiente", CUELGUE[] = "/data/vendor/sdgpu/cuelgue";
+constexpr char CACHE[] = "/data/vendor/sdgpu/cache", CACHE_TMP[] = "/data/vendor/sdgpu/cache.tmp";
 constexpr int LIMITE_MS = 3000;
+
+// Caché de la prueba (G4, 30/11): la prueba carga el UMD y bloquea init ~205 ms en cada arranque. Clave = UMD de la imagen +
+// versión del driver de Windows y GPU (DXCore, sin cargar el UMD); "sdsonda ok" la graba solo tras un arranque completo con GPU
+// (vendor.sdgpu.rc) y el arranque que la usa la borra: si ese arranque falla, el siguiente vuelve a probar.
+static bool clave(char *k, size_t n) {
+    char umd[256] = {};
+    FILE *v = fopen("/vendor/lib64/wsl/version_umd.txt", "re");
+    bool ok = v && fgets(umd, sizeof umd, v);
+    if (v) fclose(v);
+    umd[strcspn(umd, "\n")] = 0;
+    void *dx = ok ? dlopen("libdxcore.so", RTLD_NOW) : nullptr;
+    auto fabricaFn = dx ? (HRESULT (*)(REFIID, void **))dlsym(dx, "DXCoreCreateAdapterFactory") : nullptr;
+    IDXCoreAdapterFactory *f = nullptr; IDXCoreAdapterList *l = nullptr; IDXCoreAdapter *a = nullptr;
+    uint64_t drv = 0; DXCoreHardwareID hw = {};
+    ok = fabricaFn && SUCCEEDED(fabricaFn(IID_PPV_ARGS(&f))) &&
+         SUCCEEDED(f->CreateAdapterList(1, &DXCORE_ADAPTER_ATTRIBUTE_D3D12_GRAPHICS, IID_PPV_ARGS(&l))) && l->GetAdapterCount() &&
+         SUCCEEDED(l->GetAdapter(0, IID_PPV_ARGS(&a))) && SUCCEEDED(a->GetProperty(DXCoreAdapterProperty::DriverVersion, &drv)) &&
+         SUCCEEDED(a->GetProperty(DXCoreAdapterProperty::HardwareID, &hw));
+    if (a) a->Release();
+    if (l) l->Release();
+    if (f) f->Release();
+    return ok && snprintf(k, n, "%s %llx %x:%x:%x:%x\n", umd, (unsigned long long)drv, hw.vendorID, hw.deviceID, hw.subSysID, hw.revision) < (int)n;
+}
+static bool cacheValida(const char *k) {
+    char c[512] = {};
+    int fd = open(CACHE, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ssize_t r = read(fd, c, sizeof c - 1);
+    close(fd);
+    return r > 0 && !strcmp(c, k);
+}
 
 // El clear de la prueba es (255,0,255,255): la primera y la última esquina deben traerlo.
 static bool pixelesOk(const uint8_t *fila0, const uint8_t *fila63) {
@@ -27,6 +59,13 @@ static bool saleBien(int estado) { return WIFEXITED(estado) && WEXITSTATUS(estad
 // Corre en el hijo (carga el UMD y toca /dev/dxg). Devuelve 0 si la GPU terminó el trabajo y el píxel es el esperado.
 static int prueba() {
     alarm(LIMITE_MS / 1000 + 1);   // por si el padre muriera antes: SIGALRM mata al hijo
+    char k[512] = {};   // en el hijo: si DXCore se cuelga, lo cubre el mismo tiempo límite que la prueba
+    // Caché de un solo uso: si no se pudo borrar (o el borrado no llega al disco), un cuelgue posterior la reutilizaría.
+    if (clave(k, sizeof k) && cacheValida(k) && unlink(CACHE) == 0) {
+        int dfd = open(DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        bool aDisco = dfd >= 0 && fsync(dfd) == 0; if (dfd >= 0) close(dfd);
+        if (aDisco) { SLOG(ANDROID_LOG_INFO, "prueba de GPU desde la caché: %s", k); return 0; }
+    }
     ID3D12Device *d = sdg::dispositivo();
     if (!d) return 10;
     D3D12_COMMAND_QUEUE_DESC qd = {D3D12_COMMAND_LIST_TYPE_DIRECT};
@@ -79,6 +118,15 @@ int main(int argc, char **argv) {
         assert(!pixelesOk(a, a + 63 * 256));
         memcpy(a, ok, 4); memcpy(a + 63 * 256 + 63 * 4, ok, 4);
         assert(pixelesOk(a, a + 63 * 256) && saleBien(0) && !saleBien(SIGKILL) && !saleBien(1 << 8)); }
+    if (argc > 1 && !strcmp(argv[1], "ok")) {   // vendor.sdgpu_ok: arranque completo con GPU; temporal + rename: un corte no deja media clave
+        char k[512] = {};
+        if (!clave(k, sizeof k)) return 0;
+        int fd = open(CACHE_TMP, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        bool ok = fd >= 0 && write(fd, k, strlen(k)) == (ssize_t)strlen(k) && fsync(fd) == 0;
+        if (fd >= 0) close(fd);
+        if (!ok || rename(CACHE_TMP, CACHE)) unlink(CACHE_TMP);
+        return 0;
+    }
     char prop[PROP_VALUE_MAX] = {};
     if (argc <= 1) __system_property_get("vendor.sd.gpu_force", prop);
     const char *fuerza = argc > 1 ? argv[1] : prop;
@@ -86,7 +134,7 @@ int main(int argc, char **argv) {
     if (!strcmp(fuerza, "gpu")) { unlink(PENDIENTE); unlink(CUELGUE); poner(false, "forzado por androidboot.sd_gpu=gpu"); return 0; }
     if (existe(CUELGUE)) { poner(true, "un arranque anterior se colgó probando la GPU; forzar gpu para repetir"); return 0; }
     if (existe(PENDIENTE)) {   // el arranque anterior no terminó la prueba (cuelgue del kernel): modo compatible sin repetirla
-        rename(PENDIENTE, CUELGUE);
+        rename(PENDIENTE, CUELGUE); unlink(CACHE);   // sin caché: al volver a "auto" se prueba de nuevo
         poner(true, "la prueba anterior no terminó"); return 0;
     }
     // Marca antes de cargar el UMD y a disco: si el kernel se cuelga, el siguiente arranque la encuentra.

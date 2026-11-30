@@ -15,11 +15,12 @@ Es una alternativa al Subsistema de Windows para Android (WSA), que Microsoft re
 ## Qué hace
 
 - **Teclado fuera = Android, teclado puesto = Windows.** Al volver a Windows, Android queda en pausa.
-  Medido: reanudar Android 0,1 s, ponerlo en pausa 4,9 s, arranque en frío 33-36 s.
+  Medido: reanudar Android 0,1 s, ponerlo en pausa 4,9 s, arranque en frío de unos 10 s hasta poder usar Android (antes de la 1.0.22, 34 s).
 - **Gráficos por GPU** (la Adreno del Snapdragon, compartida con Windows) y **vídeo por hardware** dentro de Android.
 - **Google Play**, con cuenta de Google y apps normales.
 - **Vulkan 1.2** para juegos y apps 3D (juegos Unity/Unreal, emuladores, apps de vídeo e IA que lo prefieren), en la GPU
-  Adreno real: 3DMark Wild Life llega al final ("Maxed Out"). Soporta las texturas de móvil (ETC2/ASTC).
+  Adreno real: 3DMark Wild Life llega al final ("Maxed Out"). Soporta las texturas de móvil (ETC2/ASTC). Los gráficos usan
+  Mesa 26.3.1 (desde la 1.0.22).
 - **Pantalla pensada para la batería:** cambia sola entre 120, 60 y 48 Hz, y solo se envían a Windows las zonas que cambian.
 - **Modo lectura** para manga, manhwa y libros: un botón en los ajustes rápidos que deja la pantalla a 48 Hz con la página quieta,
   quita las animaciones y pone a dormir lo que no hace falta. Nunca usa escala de grises.
@@ -78,6 +79,11 @@ En esta prueba de lectura, Android gastó **un 38 % menos** que Edge en Windows.
 `instalador\Instalar.cmd` (o `instalador\Actualizar.cmd`). Detecta que Surface Dual ya está instalado y solo cambia los
 programas y la pantalla de inicio de Android. Tus apps y datos de Android se quedan igual. Si la versión nueva cambia algo dentro de Android, lo apaga
 una vez y lo rearma (5-10 minutos), conservando también tus apps y datos.
+
+**Actualizaciones automáticas (desde la 1.0.22):** al pasar a Android, Surface Dual consulta GitHub y te avisa de la versión
+nueva con sus novedades. "Actualizar ahora" descarga el `.zip` oficial, comprueba su SHA256 con el que publica GitHub y abre
+`Actualizar.cmd`. También puedes buscarlas a mano con "Buscar actualizaciones" en el panel de la bandeja o en el menú del icono.
+¿Vienes de la 1.0.21 o anterior? Esta vez actualiza a mano con `Actualizar.cmd`.
 
 El instalador, Android y los programas de Surface Dual (icono de la bandeja, visor, pantalla de inicio, ajustes rápidos)
 usan el idioma que elijas. Se instala en `C:\SurfaceDual`. Si se corta, vuelve a abrir `Instalar.cmd` y sigue

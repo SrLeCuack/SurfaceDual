@@ -250,9 +250,15 @@ class Widgets {
         return l;
     }
 
-    /** Primera vez: el widget de YouTube Music debajo del reloj (en silencio: el agente concede "grantbind"; si no, se reintenta). */
+    /** El widget de YouTube Music debajo del reloj: en silencio si el agente ya concedió el enlace; si no, el diálogo del sistema una sola vez.
+     *  Se llama en cada onStart (29/11: el agente puede conceder el permiso después de arrancar el launcher). */
     void porOmision() {
-        if (ini.prefs.getBoolean("ytm_hecho", false)) return;
+        // Id guardado que el servicio ya no tiene (info == null y fuera del host): se quita en vez de dejar la tarjeta de error; si era el de YT Music se repone.
+        for (int id : ids()) if (mgr.getAppWidgetInfo(id) == null && !enServicio(id)) {
+            olvidar(id);
+            if (id == ini.prefs.getInt("ytm_id", -1)) ini.prefs.edit().remove("ytm_hecho").apply();
+        }
+        if (ini.prefs.getBoolean("ytm_hecho", false) || ini.prefs.getInt("widget_pendiente", -1) >= 0) return;
         List<AppWidgetProviderInfo> l = de(YT_MUSIC);
         if (l.isEmpty()) return;
         AppWidgetProviderInfo info = l.get(0);
@@ -260,13 +266,29 @@ class Widgets {
         int id = host.allocateAppWidgetId();
         boolean ok;
         try { ok = mgr.bindAppWidgetIdIfAllowed(id, info.provider); } catch (RuntimeException e) { ok = false; }
-        if (!ok) { host.deleteAppWidgetId(id); return; }
+        if (ok) { ponerYt(id); return; }
+        if (ini.prefs.getBoolean("ytm_pidio", false)) { host.deleteAppWidgetId(id); return; }   // ya se preguntó (y se negó): no insistir
+        ini.prefs.edit().putBoolean("ytm_pidio", true).putBoolean("ytm_pendiente", true).putInt("widget_pendiente", id).putInt("widget_pagina", 0).apply();
+        try {
+            ini.startActivityForResult(new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider), PEDIR_ENLACE);
+        } catch (ActivityNotFoundException | SecurityException e) { descartarPendiente(); }
+    }
+
+    boolean enServicio(int id) {
+        for (int x : host.getAppWidgetIds()) if (x == id) return true;
+        return false;
+    }
+
+    /** Pone el id (ya enlazado) de YouTube Music justo después del reloj de la primera página y lo recuerda como el de por omisión. */
+    void ponerYt(int id) {
         List<List<Integer>> p = paginas();
         List<Integer> p0 = p.get(0);
         int r = p0.indexOf(RELOJ);
         p0.add(r < 0 ? p0.size() : r + 1, id);
         guardar(p);
-        ini.prefs.edit().putBoolean("ytm_hecho", true).apply();
+        ini.prefs.edit().putBoolean("ytm_hecho", true).putInt("ytm_id", id).remove("ytm_pendiente").remove("widget_pendiente").apply();
         ini.mostrar();
     }
 
@@ -463,6 +485,7 @@ class Widgets {
     }
 
     void agregar(int id) {
+        if (ini.prefs.getBoolean("ytm_pendiente", false)) { ponerYt(id); return; }
         int pagina = ini.prefs.getInt("widget_pagina", 0);
         ini.prefs.edit().remove("widget_pendiente").apply();
         List<List<Integer>> p = paginas();
@@ -473,7 +496,7 @@ class Widgets {
 
     void descartarPendiente() {
         int id = ini.prefs.getInt("widget_pendiente", -1);
-        ini.prefs.edit().remove("widget_pendiente").apply();
+        ini.prefs.edit().remove("widget_pendiente").remove("ytm_pendiente").apply();
         if (id >= 0) host.deleteAppWidgetId(id);
     }
 

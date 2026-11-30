@@ -184,3 +184,29 @@
 (allow hal_graphics_composer_default vendor_data_file_202604 (dir (search getattr)))
 (allow hal_graphics_composer_default sdgpu_data_file (dir (search getattr open read write add_name remove_name)))
 (allow hal_graphics_composer_default sdgpu_data_file (file (create read write open getattr setattr unlink rename)))
+; RCU expedito (rcupdate.rcu_expedited=1, preparar.sh): surfacedual.rc lo apaga con sys.boot_completed=1. Sin genfscon el
+; archivo es "sysfs" y la plataforma prohíbe a init escribir ahí (neverallow init sysfs (file (write open))): tipo propio.
+(type sysfs_rcu_expedited)
+(roletype object_r sysfs_rcu_expedited)
+(typeattributeset fs_type (sysfs_rcu_expedited))
+(typeattributeset sysfs_type (sysfs_rcu_expedited))
+(genfscon sysfs "/kernel/rcu_expedited" (u object_r sysfs_rcu_expedited ((s0) (s0))))
+(allow init_202604 sysfs_rcu_expedited (file (open write)))
+; swappiness 100 (surfacedual.rc, on boot): la plataforma no etiqueta /proc/sys/vm/swappiness (queda "proc" e init no puede
+; escribir: avc 30/11). Tipo propio con prefijo vendor_, como Pixel (evita choque de nombre; si la plataforma etiqueta
+; esa ruta algún día, el genfscon duplicado hará fallar secilc en preparar.sh: quitar entonces este bloque).
+(type vendor_proc_swappiness)
+(roletype object_r vendor_proc_swappiness)
+(typeattributeset fs_type (vendor_proc_swappiness))
+(typeattributeset proc_type (vendor_proc_swappiness))
+(genfscon proc "/sys/vm/swappiness" (u object_r vendor_proc_swappiness ((s0) (s0))))
+(allow init_202604 vendor_proc_swappiness (file (getattr open write)))
+(allow shell_202604 vendor_proc_swappiness (file (getattr open read)))   ; comprobarlo por adb (cat), solo lectura
+; El enlazador de los binarios propios del vendor (sdsonda, sdaudio, allocator, composer) recorre los dir.* de
+; /linkerconfig/ld.config.txt (/data/local/tmp, /data/local/tests/*, /data) al arrancar; no los necesita: se silencia, no se permite.
+(dontaudit hal_graphics_composer_default shell_data_file_202604 (dir (search)))
+(dontaudit hal_graphics_composer_default shell_test_data_file_202604 (dir (search)))
+(dontaudit hal_graphics_composer_default system_data_root_file_202604 (dir (read)))
+(dontaudit hal_graphics_allocator_default shell_data_file_202604 (dir (search)))
+(dontaudit hal_graphics_allocator_default shell_test_data_file_202604 (dir (search)))
+(dontaudit hal_graphics_allocator_default system_data_root_file_202604 (dir (read)))

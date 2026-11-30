@@ -181,15 +181,20 @@ static partial class Bandeja
             fichas[2].Enabled = Recordado("AlQuitarTeclado") != "" || Recordado("AlPonerTeclado") != "";
             ((Ficha)fichas[2]).Accion = () => { Olvidar(); fichas[2].Enabled = false; };
             y += altoFicha + px(8);
-            Ficha masMemoria = null;
+            Ficha masMemoria = null; int x = m;
             if (PocaRam)
             {
                 masMemoria = new Ficha(this, Idioma.T("Más memoria a Android", "More memory for Android"), "\uE964",
                     Idioma.T("Dar 6 GB a Android en vez de 4 (cierre sus programas de Windows)", "Give Android 6 GB instead of 4 (close your Windows programs)"),
                     // El aviso quitaría el foco y cerraría el panel debajo (Gemini): se cierra antes y el aviso va sin dueño.
                     () => MemoriaAndroidGB >= 6, v => BeginInvoke((Action)(() => { Close(); CambiarMemoria(v, null); }))) { Bounds = new Rectangle(m, y, anchoFicha, altoFicha) };
-                y += altoFicha + px(8);
+                x += anchoFicha + px(12);
             }
+            // Actualizaciones: la versión instalada y la misma comprobación que al entrar a Android, a mano (Actualizar.cs).
+            var buscar = new Ficha(this, Idioma.T("Buscar actualizaciones", "Check for updates"), "\uE895", Idioma.T("Buscar una versión nueva de Surface Dual", "Check for a new version of Surface Dual"), null, null)
+                { Bounds = new Rectangle(x, y, anchoFicha, altoFicha), Accion = () => { Close(); BuscarActualizacion(true); } };
+            var version = new Etiqueta(this) { Text = Idioma.T("Versión ", "Version ") + VersionInstalada, Bounds = new Rectangle(x + anchoFicha + px(12), y, m + interior - x - anchoFicha - px(12), px(48)) };
+            y += altoFicha + px(8);
             brillo = new Deslizador(this) { Bounds = new Rectangle(m - px(4), y, interior + px(8), px(44)), Visible = false };
             y += px(44) + px(12);
             yPie = y;
@@ -197,7 +202,7 @@ static partial class Bandeja
             memoria = new Etiqueta(this) { Bounds = new Rectangle(m, y, interior - wa, px(60)) };
             apagar = new Boton(this, Idioma.T("Apagar Android", "Shut down Android"), "\uE7E8") { Bounds = new Rectangle(ancho - m - wa + px(8), y + px(8), wa, px(44)), Enabled = false };
             apagar.Accion = () => { Apagar(); principal.Subtitulo = Idioma.T("Apagando…", "Shutting down…"); apagar.Enabled = false; };
-            Controls.Add(principal); Controls.AddRange(fichas); if (masMemoria != null) Controls.Add(masMemoria); Controls.Add(brillo); Controls.Add(memoria); Controls.Add(apagar);
+            Controls.Add(principal); Controls.AddRange(fichas); if (masMemoria != null) Controls.Add(masMemoria); Controls.Add(buscar); Controls.Add(version); Controls.Add(brillo); Controls.Add(memoria); Controls.Add(apagar);
 
             // Encima de la barra de tareas, a la derecha y a 12 del borde, en la pantalla donde está el puntero (como Win+A).
             var zona = Screen.FromPoint(Cursor.Position);

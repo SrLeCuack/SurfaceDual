@@ -4,7 +4,7 @@
 # /vendor/lib64/wsl (el vendor de super tiene 68 MB fijos), con enlaces desde /vendor/lib64 y /vendor/lib64/egl.
 # Uso (WSL root, lo llama preparar.sh):  graficos.sh <dir del vendor> <salida.erofs>
 set -e
-V=$1; SAL=$2; F=$(cd "$(dirname "$0")" && pwd); RA=$(dirname "$F"); R=/tmp/rutaa; M=/opt/mesa/build
+V=$1; SAL=$2; F=$(cd "$(dirname "$0")" && pwd); RA=$(dirname "$F"); R=/tmp/rutaa; M=/opt/mesa26/build
 G=/opt/fase4/graficos; rm -rf $G; mkdir -p $G
 bash "$RA/fase1/correr.sh" >/dev/null   # libs glibc adaptadas a Bionic y la capa libglibcshim (con las sd_*)
 
@@ -44,8 +44,8 @@ done
 bash "$RA/fase1/comprobar_simbolos.sh" $G "$RA/bionic"
 # Mesa con llvmpipe además de d3d12 (RutaA/fase1b/compilar_mesa_cpu.sh): el modo compatible (sonda, vendor.sd.gpu_cpu=1) dibuja por
 # CPU donde la GPU por Hyper-V falla (Snapdragon X2, microsoft/WSL#42101; 28/11). Sin ese build, el de siempre (solo d3d12).
-MG=$M; [ -f /opt/mesa/build_cpu/src/gallium/targets/dri/libgallium_dri.so ] && MG=/opt/mesa/build_cpu
-cp $MG/src/egl/libEGL.so $G/libEGL_mesa.so; cp $MG/src/mapi/es2api/libGLESv2.so $G/libGLESv2_mesa.so
+MG=$M; [ -f /opt/mesa26/build_cpu/src/gallium/targets/dri/libgallium_dri.so ] && MG=/opt/mesa26/build_cpu
+cp $MG/src/egl/libEGL.so $G/libEGL_mesa.so; cp $MG/src/mesa/glapi/es2api/libGLESv2.so $G/libGLESv2_mesa.so
 cp $MG/src/gallium/targets/dri/libgallium_dri.so $G/
 # Vulkan (28/11, issue #8): dozen (Vulkan sobre D3D12) como ICD "surfacedual"; solo con VULKAN=1 (HMI = módulo hwvulkan, comprobado con llvm-nm).
 if [ "${VULKAN:-1}" = 1 ]; then cp $M/src/microsoft/vulkan/libvulkan_dzn.so $G/vulkan.surfacedual.so; patchelf --remove-rpath $G/vulkan.surfacedual.so; fi
@@ -128,6 +128,17 @@ service vendor.sdgpu_sonda /vendor/lib64/wsl/sdsonda
     oneshot
     disabled
     timeout_period 10
+
+# Caché de la sonda (G4, 30/11): se graba solo cuando Android terminó de arrancar con GPU; el arranque que la usa la borra.
+service vendor.sdgpu_ok /vendor/lib64/wsl/sdsonda ok
+    seclabel u:r:hal_graphics_composer_default:s0
+    user system
+    group graphics
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1 && property:vendor.sd.gpu_cpu=0
+    start vendor.sdgpu_ok
 
 on post-fs-data
     mkdir /data/vendor/sdgpu 0770 system system

@@ -46,7 +46,9 @@
     </queries>
 
     <application android:label="Surface Dual" android:hasCode="true">
+        <!-- directBootAware: Android lanza HOME antes de desbloquear al usuario (FBE); sin esto gana el Pixel Launcher e Inicio llega 4 s tarde -->
         <activity android:name=".Inicio"
+            android:directBootAware="true"
             android:exported="true"
             android:launchMode="singleTask"
             android:stateNotNeeded="true"

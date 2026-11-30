@@ -2,7 +2,8 @@
 // Sensores reales de la Surface para Android (HAL RutaA/fase4/hal/sensores) por vsock 5009. Android escucha y este programa
 // se conecta y manda la lista; Android pide "<clave> <periodo µs>" (0 = apagar) y solo entonces se enciende el sensor de
 // Windows: sin apps de Android que los usen no hay ningún sensor encendido ni despertares. Con la VM en pausa el envío
-// agota su espera, se corta la conexión y se apagan; al volver, el HAL pide otra vez lo activo.
+// agota su espera, se corta la conexión y se apagan; al volver, el HAL pide otra vez lo activo. Además (29/11) se apagan en cuanto el
+// Visor quita el evento VmActiva (pausa), aunque la conexión siga viva, y se reencienden al reanudar.
 // Datos: registros de 24 bytes {int handle, float x, y, z, long edad µs} ya en unidades y ejes de Android. Los ejes de
 // Windows y de Android son los mismos (x derecha, y arriba, z hacia el usuario, sobre la orientación natural: apaisada en
 // la Surface y en Android); cambian las unidades y el signo del acelerómetro (Windows da la gravedad en g hacia abajo,
@@ -101,7 +102,8 @@ static class HvSensores
     // Pantalla de Windows apagada (B3): ningún sensor de Windows encendido aunque Android lo pida; al encenderse vuelve lo pedido.
     static readonly Dictionary<string, int> pedidos = new Dictionary<string, int>();
     static bool pantalla = true;
-    static void Pedir(string clave, int us) { lock (pedidos) { pedidos[clave] = us; Aplicar(clave, pantalla ? us : 0); } }
+    static bool vmActiva = true;   // VM en pausa: ningún sensor de Windows aunque la conexión siga viva (sin lecturas no hay envío que agote la espera)
+    static void Pedir(string clave, int us) { lock (pedidos) { pedidos[clave] = us; Aplicar(clave, pantalla && vmActiva ? us : 0); } }
     static void Pantalla(bool si)
     {
         lock (pedidos)
@@ -109,8 +111,31 @@ static class HvSensores
             if (si == pantalla) return;
             pantalla = si;
             Console.WriteLine("pantalla " + (si ? "encendida" : "apagada"));
-            foreach (var kv in pedidos) Aplicar(kv.Key, si ? kv.Value : 0);
+            foreach (var kv in pedidos) Aplicar(kv.Key, pantalla && vmActiva ? kv.Value : 0);
         }
+    }
+    static void VmEstado(bool activa)
+    {
+        lock (pedidos)
+        {
+            if (activa == vmActiva) return;
+            vmActiva = activa;
+            Console.WriteLine("VM " + (activa ? "reanudada" : "en pausa"));
+            foreach (var kv in pedidos) Aplicar(kv.Key, pantalla && vmActiva ? kv.Value : 0);
+        }
+    }
+    // La pausa se ve en el evento del Visor (VmActiva). Sin sensores pedidos casi no hay nada que apagar: se mira cada 10 s; con alguno, cada 2 s (la pausa corta el flujo igual).
+    static void VigilarVm()
+    {
+        new Thread(() =>
+        {
+            while (true)
+            {
+                VmActiva.EsperarPausa();   // sin sondeo mientras la VM corre
+                if (VmActiva.Corriendo) { Thread.Sleep(10000); continue; }   // los dos en señal (Visor muerto en pausa): no girar; se reintenta con calma
+                VmEstado(false); VmActiva.EsperarReanudar(); VmEstado(true);
+            }
+        }) { IsBackground = true }.Start();
     }
     delegate uint Aviso(IntPtr contexto, uint tipo, IntPtr ajuste);
     [StructLayout(LayoutKind.Sequential)] struct Suscripcion { public Aviso Llamada; public IntPtr Contexto; }
@@ -227,13 +252,14 @@ static class HvSensores
         Guid vm;
         if (args.Length != 1 || !Guid.TryParse(args[0], out vm)) { Console.Error.WriteLine("Uso: HvSensores.exe <VmId>"); return 1; }
         var servicio = new Guid(5009.ToString("x8") + "-facb-11e6-bd58-64006a7986d3");
-        VigilarPantalla();
+        VigilarPantalla(); VigilarVm();
         for (int espera = 1000; ; espera = Math.Min(espera * 2, 5000))
         {
             try
             {
                 using (var socket = new Socket((AddressFamily)34, SocketType.Stream, (ProtocolType)1))
                 {
+                    socket.SetSocketOption((SocketOptionLevel)1, (SocketOptionName)1, 1000);   // HVSOCKET_CONNECT_TIMEOUT: un connect temprano cuelga 30 s
                     socket.Connect(new HvEndPoint(vm, servicio));
                     Console.WriteLine("Android conectado");
                     espera = 500;

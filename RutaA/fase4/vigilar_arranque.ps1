@@ -33,7 +33,7 @@ function Evento([int]$id, [guid]$vm, [datetime]$desde) {
 }
 # El arranque vigilado es el que hay al lanzar esto (y después, el que rearranca este mismo script): uno más viejo o uno
 # que encendió otro no se toca.
-function Inicio { $vm = Get-VM -Name $n -ErrorAction SilentlyContinue; if ($vm -and $vm.State -eq 'Running') { (Get-Date).AddSeconds(-$vm.Uptime.TotalSeconds) } }
+function Inicio { $vm = Get-VM -Name $n -ErrorAction SilentlyContinue; if ($vm -and ($vm.State -eq 'Running' -or ($vm.State -eq 'Starting' -and $vm.Uptime.Ticks))) { (Get-Date).AddSeconds(-$vm.Uptime.TotalSeconds) } }
 function Mismo([datetime]$a) { $b = Inicio; $b -and [math]::Abs(($b - $a).TotalSeconds) -le 2 }
 $inicio = Inicio; if (-not $inicio -or $inicio -lt $Desde.AddSeconds(-2)) { return }
 for ($intento = 1; $intento -le 3; $intento++) {

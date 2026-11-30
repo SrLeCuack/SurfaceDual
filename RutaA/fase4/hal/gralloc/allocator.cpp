@@ -58,7 +58,9 @@ bool planear(const BufferDescriptorInfo &d, Plan *p) {
         return true;
     }
     p->stride = sdg::alinear(d.width, 16);
-    p->tam = (uint64_t)p->stride * d.height * p->f->bpp;
+    // Alto redondeado a 4 filas: llvmpipe (modo compatible) escribe bloques de 4x4 y la última fila de bloques se salía
+    // del dma-buf (issue #11: SIGSEGV de escritura en llvmpipe-N justo al final del búfer, Chrome y system_server).
+    p->tam = (uint64_t)p->stride * sdg::alinear(d.height, 4) * p->f->bpp;
     p->tipo = sdg::tipoPara(fmt, uso, sdg::modoCpu());
     if (sdg::Yuv y; sdg::yuv(fmt, p->stride, d.height, &y)) p->tam = y.tam;   // tam = el memfd YUV
     return true;

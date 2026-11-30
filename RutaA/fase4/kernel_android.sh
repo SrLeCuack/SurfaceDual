@@ -6,16 +6,18 @@
 set -e -o pipefail
 F=$(cd "$(dirname "$0")" && pwd); K=/opt/kernel/src
 cd $K
-# Capacidad SELinux memfd_class de ACK android17-6.18.
-P="$F/kernel_memfd/memfd_class.patch"
-if patch -p1 -N --dry-run < "$P"; then
-  patch -p1 -N < "$P"
-elif patch -p1 -R --dry-run < "$P"; then
-  echo 'memfd_class ya aplicado'
-else
-  echo 'ERROR: memfd_class.patch no coincide con el árbol' >&2
-  exit 1
-fi
+# Capacidad SELinux memfd_class de ACK android17-6.18. cgroup v1 como ACK android16-6.12: CAP_SYS_NICE basta para mover tareas
+# de otro uid (system_server y lmkd cambian apps de cpuset/cpuctl; sin él, 519-693 "AddTidToCgroup ... Permission denied" por arranque).
+for P in "$F/kernel_memfd/memfd_class.patch" "$F/kernel_cgroup/cgroup_sys_nice.patch"; do
+  if patch -p1 -N --dry-run < "$P"; then
+    patch -p1 -N < "$P"
+  elif patch -p1 -R --dry-run < "$P"; then
+    echo "$(basename "$P") ya aplicado"
+  else
+    echo "ERROR: $(basename "$P") no coincide con el árbol" >&2
+    exit 1
+  fi
+done
 # Driver local: reemplazo de fuentes y altas únicas en Kconfig/Makefile.
 cp "$F/kernel_sdsync/sdsync.c" drivers/misc/sdsync.c
 cp "$F/kernel_sdsync/sdsync.h" drivers/misc/sdsync.h
@@ -62,7 +64,7 @@ grep -E '^CONFIG_[A-Z0-9_]+=' "$F/kernel_cfg/android-base.config" >> .config
 ./scripts/config --enable SHMEM --enable ASHMEM
 ./scripts/config --enable SDPOLL_CPUIDLE
 # Sin Yama, como el kernel de Android (stock_android14-6.1.config): con Yama, Netflix no podía hacer ptrace a su propio proceso
-# (protección anti-depuración). Mientras no se recompile, preparar.sh lo apaga con sysctl.kernel.yama.ptrace_scope=0.
+# (protección anti-depuración). Antes de recompilar, preparar.sh lo apagaba con sysctl.kernel.yama.ptrace_scope=0 (ya no).
 ./scripts/config --disable SECURITY_YAMA
 # Audio: Hyper-V no da tarjeta de sonido a Linux; una de loopback recibe lo que reproduce el HAL de audio y un daemon lo
 # manda a Windows por vsock (RutaA/fase4/audio).

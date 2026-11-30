@@ -42,11 +42,38 @@ class VisorVM : Form
     // Diagnóstico 0.a (SURFACEDUAL_DIAG_CUADROS=1): una línea por cuadro recibido en %TEMP%\visorvm_cuadros.log.
     static readonly bool diagCuadros = Environment.GetEnvironmentVariable("SURFACEDUAL_DIAG_CUADROS") == "1";
     long dSuma, dN, dNeg, dArea, aSuma, aN, aNeg;   // a*: franja de abajo (40 %, donde sale el teclado)
+    // Medición 29/11 (SURFACEDUAL_MEDIR=1): cada segundo, p50/p95 del tiempo cuadro-recibido -> Present y de toque -> primer cuadro, en visorvm_tiempos.log.
+    static readonly bool medir = Environment.GetEnvironmentVariable("SURFACEDUAL_MEDIR") == "1";
+    long ultimoToque;
+    readonly System.Collections.Generic.List<double> msCuadros = new System.Collections.Generic.List<double>(), msToques = new System.Collections.Generic.List<double>(), msEntrada = new System.Collections.Generic.List<double>();
+    static double Pct(System.Collections.Generic.List<double> l, double p) { if (l.Count == 0) return -1; l.Sort(); return l[(int)Math.Min(l.Count - 1, l.Count * p)]; }
+    static double Ms(long t0) { return (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency; }
+    void MedirCuadro(long t0)
+    {
+        long t = Interlocked.Exchange(ref ultimoToque, 0);
+        lock (msCuadros) { msCuadros.Add(Ms(t0)); if (t != 0) msToques.Add(Ms(t)); }
+    }
+    // Retraso de entrada: del instante en que Windows recibió el puntero a que el hilo de la ventana lo atiende (lo que gana el hilo de render).
+    [StructLayout(LayoutKind.Sequential)] struct InfoPunteroMedida { public uint tipo, id, frameId, flags; public IntPtr dispositivo, destino; public Point pixel, himetric, pixelRaw, himetricRaw; public uint tiempo, historial; public int datos; public uint teclas; public ulong rendimiento; public uint cambioBoton; }
+    [DllImport("user32.dll", EntryPoint = "GetPointerInfo")] static extern bool GetPointerInfoMedida(uint id, out InfoPunteroMedida info);
+    void MedirEntrada(uint id) { InfoPunteroMedida pi; if (GetPointerInfoMedida(id, out pi) && pi.rendimiento != 0) lock (msCuadros) msEntrada.Add(Ms((long)pi.rendimiento)); }
+    void MedirVolcar()
+    {
+        lock (msCuadros)
+        {
+            try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_tiempos.log"),
+                string.Format("{0:o} medir cuadros={1} cuadro_p50={2:F2} cuadro_p95={3:F2} cuadro_max={4:F2} toques={5} toque_p50={6:F1} toque_p95={7:F1} cpu_s={8:F2} entrada_n={9} entrada_p50={10:F2} entrada_p95={11:F2} entrada_max={12:F2}\r\n", DateTime.Now,
+                    msCuadros.Count, Pct(msCuadros, .5), Pct(msCuadros, .95), msCuadros.Count > 0 ? msCuadros[msCuadros.Count - 1] : -1,
+                    msToques.Count, Pct(msToques, .5), Pct(msToques, .95), Process.GetCurrentProcess().TotalProcessorTime.TotalSeconds,
+                    msEntrada.Count, Pct(msEntrada, .5), Pct(msEntrada, .95), msEntrada.Count > 0 ? msEntrada[msEntrada.Count - 1] : -1)); } catch { }
+            msCuadros.Clear(); msToques.Clear(); msEntrada.Clear();
+        }
+    }
     Socket sockActual;
 
     public VisorVM(Guid vm)
     {
-        vmId = vm;
+        vmId = vm; vmPausada.Reset();   // un Visor anterior pudo morir con la VM en pausa: la señal vieja la retienen los Hv* vivos
         Text = "VisorVM";
         FormBorderStyle = FormBorderStyle.None;
         WindowState = FormWindowState.Maximized;
@@ -87,8 +114,9 @@ class VisorVM : Form
         };
     }
     volatile bool bloqueado;
-    void EnPausa() { estadosVm.Add(9); IniciarAutoApagado(); }
-    void DePausa() { autoApagado.Stop(); estadosVm.Add(2); }
+    volatile bool pausada;   // VM en pausa con el Visor a la vista (bloqueo, suspensión, reposo): sin reloj de Hz y el panel con la frecuencia del usuario
+    void EnPausa() { pausada = true; estadosVm.Add(9); IniciarAutoApagado(); if (IsHandleCreated) BeginInvoke((Action)(() => Pantalla120(false))); }
+    void DePausa() { pausada = false; autoApagado.Stop(); estadosVm.Add(2); if (IsHandleCreated) BeginInvoke((Action)(() => { if (enFrente && visible.WaitOne(0)) Pantalla120(true); })); }
     // Suspendido: tras AutoApagarMin (menú de la Bandeja; por omisión 60, 0 = nunca) se apaga solo y libera la RAM.
     void IniciarAutoApagado()
     {
@@ -144,6 +172,7 @@ class VisorVM : Form
         BitConverter.GetBytes(0x51544453u).CopyTo(toque, 0); BitConverter.GetBytes(tipo).CopyTo(toque, 4);
         BitConverter.GetBytes(dedo).CopyTo(toque, 8); BitConverter.GetBytes(x).CopyTo(toque, 12);
         BitConverter.GetBytes(y).CopyTo(toque, 16); BitConverter.GetBytes(presion).CopyTo(toque, 20);
+        if (medir && tipo != 2 && tecla < 0) Interlocked.CompareExchange(ref ultimoToque, Stopwatch.GetTimestamp(), 0);   // el primer toque sin cuadro aún
         if (entrada == null)
         {
             // pulsar y soltar llegan juntos; con la cola llena se guardan solo las sueltas (nunca una tecla pegada)
@@ -164,9 +193,11 @@ class VisorVM : Form
         if (Interlocked.Exchange(ref conectando, 1) == 1) return;
         new Thread(() =>
         {
+            Socket s = null;
             try
             {
-                var s = new Socket((AddressFamily)34, SocketType.Stream, (ProtocolType)1);   // sin NoDelay: AF_HYPERV lo rechaza
+                s = new Socket((AddressFamily)34, SocketType.Stream, (ProtocolType)1);   // sin NoDelay: AF_HYPERV lo rechaza
+                s.SetSocketOption((SocketOptionLevel)1, (SocketOptionName)1, Rapido() ? 400 : 1000);   // HVSOCKET_CONNECT_TIMEOUT: sin él un connect antes de que Android ofrezca el canal cuelga 30 s
                 s.Connect(new HvEndPoint(vmId, Guid.Parse("0000138a-facb-11e6-bd58-64006a7986d3")));   // vsock 5002
                 BeginInvoke((Action)(() =>
                 {
@@ -176,7 +207,7 @@ class VisorVM : Form
                     conectando = 0;   // aquí y no antes: un toque entre medias abriría otra conexión (Gemini 16/11)
                 }));
             }
-            catch (Exception) { conectando = 0; }   // la VM aún no escucha: el siguiente toque reintenta
+            catch (Exception) { if (s != null) s.Close(); conectando = 0; }   // la VM aún no escucha: el siguiente toque reintenta
         }) { IsBackground = true }.Start();
     }
 
@@ -259,6 +290,7 @@ class VisorVM : Form
             Tecla(k, abajo);   // solo sin gancho (si SetWindowsHookEx falló): con él, las teclas no llegan aquí
             m.Result = IntPtr.Zero; return;
         }
+        if (medir && m.Msg >= WM_POINTERUPDATE && m.Msg <= WM_POINTERUP) MedirEntrada((uint)((long)m.WParam & 0xFFFF));
         if (m.Msg == 0x0246) punteros.Add((int)((long)m.WParam & 0xFFFF));   // dedos y pluma puestos (E25: no cambiar Hz con uno puesto)
         if (m.Msg == 0x0247 || m.Msg == 0x024A || m.Msg == 0x024C) punteros.Remove((int)((long)m.WParam & 0xFFFF));   // arriba, fuera de rango (pluma), trazo perdido
         if (punteros.Count == 0 && hzPendiente) { hzPendiente = false; BeginInvoke((Action)(() => Pantalla120(enFrente))); }   // al soltar el último: la frecuencia pendiente
@@ -327,6 +359,7 @@ class VisorVM : Form
     static readonly bool hzAdaptativa = Environment.GetEnvironmentVariable("SURFACEDUAL_HZ_ADAPTATIVA") != "0";
     internal static int HzPara(double fps, bool tocando) { return tocando || fps > 63 ? 120 : fps > 26 ? 60 : 48; }
     int hzPuesta, hzUsuario, hzContenido = 120, hzCandidata, ticsCandidata, cuadrosHz, ultimaEntradaMs;
+    volatile int hzSf, hzSfMs;   // Hz activos de SurfaceFlinger (Cuadro.reservado[1], composer.cpp) y cuándo llegaron; sin cabecera reciente manda el conteo de cuadros
     bool modoTemporal, virtualPuesta, hzPendiente;
     readonly System.Collections.Generic.HashSet<int> punteros = new System.Collections.Generic.HashSet<int>();
     void Tocado()   // pedir 120 Hz en cuanto hay entrada (con un dedo puesto, Pantalla120 lo deja para cuando se suelte: E25)
@@ -369,13 +402,16 @@ class VisorVM : Form
         double s = cronoHz.Elapsed.TotalSeconds; cronoHz.Restart();
         int n = Interlocked.Exchange(ref cuadrosHz, 0);
         if (!enFrente || ControlesCompartidos.Lectura || s <= 0) return;
-        int hz = HzPara(n / s, dedos.Count > 0 || unchecked((uint)(Environment.TickCount - ultimaEntradaMs)) < 2000);
+        bool toque = dedos.Count > 0 || unchecked((uint)(Environment.TickCount - ultimaEntradaMs)) < 2000; int sf = hzSf;
+        // SurfaceFlinger manda los Hz del PANEL (48/60/120), no fps de vídeo: se usan tal cual (HzPara subiría 48 a 60); sin cabecera reciente, el conteo de cuadros.
+        int hz = toque ? 120 : sf > 0 && unchecked(Environment.TickCount - hzSfMs) < 1500 ? (sf <= 48 ? 48 : sf <= 60 ? 60 : 120) : HzPara(n / s, false);
         // Subir, al momento; bajar, solo tras 3 s seguidos pidiendo lo mismo (un vídeo que carga o una pausa corta no mueven el panel).
         if (hz != hzCandidata) { hzCandidata = hz; ticsCandidata = 0; }
         if (hz > hzContenido || hz < hzContenido && ++ticsCandidata >= 6) { hzContenido = hz; Pantalla120(true); }
     }
     void Pantalla120(bool si)
     {
+        if (pausada) si = false;
         if (HzPara(60, false) != 60 || HzPara(24, false) != 48 || HzPara(0, false) != 48 || HzPara(90, false) != 120 || HzPara(0, true) != 120)
             throw new InvalidOperationException("HzPara");   // autoprueba
         if (hzAdaptativa)
@@ -824,7 +860,26 @@ class VisorVM : Form
     // cuadros cuando algo cambia: sin esto la ventana quedaba negra. Si DXGI falla en pleno cambio de modo, el próximo cuadro repinta.
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (pantalla != null && primerCuadro && !enFondo && !sinPresentar) try { pantalla.Presentar(ClientSize, Destino()); } catch { }
+        if (pantalla != null && primerCuadro && !enFondo && !sinPresentar) { repintar = true; despertarRender.Set(); }   // lo dibuja el hilo de render, sin bloquear a este
+    }
+
+    // ---- Hilo de render (29/11): único dueño del contexto D3D11 (subir, dibujar, Present, Guardar). El hilo de la ventana nunca
+    // lo espera (ResizeBuffers manda mensajes a la ventana: esperar desde ella sería un bloqueo mutuo).
+    Thread hiloRender;
+    readonly System.Collections.Concurrent.ConcurrentQueue<Action> trabajosRender = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+    readonly AutoResetEvent despertarRender = new AutoResetEvent(false);
+    volatile bool repintar;
+    volatile Exception falloRender;
+    void EnRender(Action a) { trabajosRender.Enqueue(a); despertarRender.Set(); }
+    void BucleRender()
+    {
+        while (!terminar)
+        {
+            despertarRender.WaitOne();
+            Action a;
+            while (!terminar && trabajosRender.TryDequeue(out a)) { try { a(); } catch { } }
+            if (repintar && !terminar) { repintar = false; try { pantalla.Presentar(ClientSize, Destino()); } catch { } }
+        }
     }
     protected override void OnPaintBackground(PaintEventArgs e) { }
 
@@ -842,6 +897,7 @@ class VisorVM : Form
         var paso = Stopwatch.StartNew(); var pasos = new System.Text.StringBuilder();
         try { pantalla = new D3D(Handle); }
         catch (Exception ex) { MessageBox.Show(ex.Message, "D3D11"); BeginInvoke((Action)Close); return; }
+        hiloRender = new Thread(BucleRender) { IsBackground = true, Name = "render" }; hiloRender.Start();
         pasos.AppendFormat(" d3d={0}", paso.ElapsedMilliseconds); paso.Restart();
         ApagarGestosWindows();
         pasos.AppendFormat(" gestos={0}", paso.ElapsedMilliseconds); paso.Restart();
@@ -869,9 +925,7 @@ class VisorVM : Form
         {
             var e = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SurfaceDualVisorVM.Captura");
             while (!terminar && e.WaitOne())
-                try { Invoke((Action)(() => pantalla?.Guardar(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_captura.png")))); }
-                catch (InvalidOperationException) { return; }
-                catch (Exception) { }
+                EnRender(() => { try { pantalla?.Guardar(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_captura.png")); } catch { } });
         }) { IsBackground = true }.Start();
     }
 
@@ -894,9 +948,12 @@ class VisorVM : Form
     // prescindibles de Windows (del usuario: los de SYSTEM no se dejan) pasan a EcoQoS; al volver, Windows decide otra vez.
     // Nunca la VM, el visor, DWM, el audio ni la red.
     static readonly string[] prescindibles = { "OneDrive", "Widgets", "WidgetService", "PhoneExperienceHost", "CrossDeviceService",
-        "SearchHost", "StartMenuExperienceHost", "msedgewebview2", "Teams", "ms-teams", "Spotify" };
+        "SearchHost", "StartMenuExperienceHost", "msedgewebview2", "Teams", "ms-teams", "Spotify",
+        "ctfmon", "TextInputHost", "taskhostw" };   // los tres últimos: solo EcoQoS (teclado táctil, IME); dllhost no, hasta medirlo en un equipo limpio
     // Modo lectura: además estos (F7/plan/windows_apagable.md, "estricto"); fuera de él, Windows decide (0/0, lo de siempre).
     static readonly string[] estrictos = { "OneDrive.Sync.Service", "WWAHost", "ClickToDo", "AppActions", "CrossDeviceResume", "msedge", "brave" };
+    static readonly System.Collections.Generic.HashSet<string> prescindiblesSet = new System.Collections.Generic.HashSet<string>(prescindibles, StringComparer.OrdinalIgnoreCase),
+        estrictosSet = new System.Collections.Generic.HashSet<string>(estrictos, StringComparer.OrdinalIgnoreCase);
     [StructLayout(LayoutKind.Sequential)] struct Estrangular { public uint version, control, estado; }
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessInformation(IntPtr h, int clase, ref Estrangular info, int tam);
     volatile bool enFrente;   // el visor tiene el foco (con Alt+Tab a otra app de Windows, los "estrictos" vuelven a la normalidad)
@@ -907,67 +964,86 @@ class VisorVM : Form
         bool si = visible.WaitOne(0) && !terminar, lectura = si && enFrente && ControlesCompartidos.Lectura;
         var e = new Estrangular { version = 1, control = si ? 1u : 0u, estado = si ? 1u : 0u };   // 0/0: Windows decide (por omisión)
         var x = new Estrangular { version = 1, control = lectura ? 1u : 0u, estado = lectura ? 1u : 0u };
-        foreach (string n in estrictos)
-            foreach (var p in Process.GetProcessesByName(n))
-                using (p) try { SetProcessInformation(p.Handle, 4 /* ProcessPowerThrottling */, ref x, Marshal.SizeOf(x)); } catch (Exception) { }
-        foreach (string n in prescindibles)
-            foreach (var p in Process.GetProcessesByName(n))
-                using (p) try { SetProcessInformation(p.Handle, 4 /* ProcessPowerThrottling */, ref e, Marshal.SizeOf(e)); } catch (Exception) { }
+        foreach (var p in Process.GetProcesses())   // una sola pasada (antes una por nombre: 18 consultas)
+            using (p)
+            {
+                string n; try { n = p.ProcessName; } catch (Exception) { continue; }
+                bool est = estrictosSet.Contains(n);
+                if (!est && !prescindiblesSet.Contains(n)) continue;
+                try { if (est) SetProcessInformation(p.Handle, 4 /* ProcessPowerThrottling */, ref x, Marshal.SizeOf(x)); else SetProcessInformation(p.Handle, 4, ref e, Marshal.SizeOf(e)); } catch (Exception) { }
+            }
         }
     }
 
     void Cambiar(bool mostrar)
     {
-        var reloj = Stopwatch.StartNew();
+        var reloj = Stopwatch.StartNew(); var pasos = new System.Text.StringBuilder();
+        Action<string> t = n => pasos.AppendFormat(" {0}={1:F1}", n, reloj.Elapsed.TotalMilliseconds);   // sub-tiempos acumulados (ms), a visorvm_tiempos.log
         if (mostrar)
         {
-            autoApagado.Stop();
-            Show(); WindowState = FormWindowState.Maximized; ForzarFrente();
+            autoApagado.Stop(); pausada = false;
+            Show(); t("show"); WindowState = FormWindowState.Maximized; t("maximizar"); ForzarFrente(); t("frente");
             visible.Set();
-            estadosVm.Add(2);   // reanudar después de mostrar: la ventana aparece ya con el último cuadro
-            Enlace.Mostrado(true);   // Android vuelve a recibir el estado de Windows (volumen, brillo, ...)
-            Avisos.Mostrado(); ReconectarLauncher();   // fin de las ventanas de avisos; la conexión con el launcher murió en la pausa
+            estadosVm.Add(2); t("reanudar");   // reanudar después de mostrar: la ventana aparece ya con el último cuadro
+            Enlace.Mostrado(true); t("enlace");   // Android vuelve a recibir el estado de Windows (volumen, brillo, ...)
+            Avisos.Mostrado(); ReconectarLauncher(); t("avisos");   // fin de las ventanas de avisos; la conexión con el launcher murió en la pausa
             ThreadPool.QueueUserWorkItem(_ => Silencioso());   // fuera del hilo de la ventana: el cambio sigue en ~12 ms
         }
         else
         {
             visible.Reset();
-            IniciarAutoApagado();   // tras 1 h suspendido (menú de la Bandeja) se apaga solo
-            Hide();             // Windows al frente al instante; OnDeactivate suelta teclas y vuelve al modo de pantalla del usuario
-            Enlace.Mostrado(false);   // con la VM en pausa no se le encolan avisos
+            IniciarAutoApagado(); t("autoapagado");   // tras 1 h suspendido (menú de la Bandeja) se apaga solo
+            Hide(); t("hide");             // Windows al frente al instante; OnDeactivate suelta teclas y vuelve al modo de pantalla del usuario
+            Enlace.Mostrado(false); t("enlace");   // con la VM en pausa no se le encolan avisos
             ThreadPool.QueueUserWorkItem(_ => Silencioso());
             estadosVm.Add(9);   // pausa: 0 % de CPU
-            Avisos.Ocultado();  // con "Avisos en Windows" encendido: ventanas cada 15 min (Avisos.cs); apagado, nada
+            Avisos.Ocultado(); t("avisos");  // con "Avisos en Windows" encendido: ventanas cada 15 min (Avisos.cs); apagado, nada
         }
         try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_tiempos.log"),
-            string.Format("{0:o} cambio mostrar={1} ventana_ms={2:F0}\r\n", DateTime.Now, mostrar, reloj.Elapsed.TotalMilliseconds)); } catch { }
+            string.Format("{0:o} cambio mostrar={1} ventana_ms={2:F0}{3}\r\n", DateTime.Now, mostrar, reloj.Elapsed.TotalMilliseconds, pasos)); } catch { }
     }
     // Pausa = cero (B4): quitado con la VM en pausa; los reintentos de aquí, de Enlace y de los ayudantes (VmActiva en
     // HvPuente.cs, mismo nombre) esperan a que se reanude en vez de despertar cada 1–5 s.
     internal static readonly EventWaitHandle vmActiva = new EventWaitHandle(true, EventResetMode.ManualReset, @"Local\SurfaceDualVmActiva");
+    // Flanco de pausa para los ayudantes Hv* (HvPuente.cs, VmActiva.EsperarPausa): en señal con la VM en pausa, sin señal al reanudar; nace sin señal.
+    internal static readonly EventWaitHandle vmPausada = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\SurfaceDualVmPausada");
     internal static void Reintentar(int ms) { if (vmActiva.WaitOne(0)) Thread.Sleep(ms); else vmActiva.WaitOne(60000); }
 
     // R1: al reanudar, cada ayudante vivo y con el VmId de esta VM; si no, se lanza (iniciar.ps1 hace lo mismo en frío).
     static readonly string[] ayudantes = { "HvAudio.exe", "HvCamara.exe", "HvSensores.exe", "HvCarpetas.exe", "HvMdns.exe" };
+    // Caché (pid, hora de inicio) de los ayudantes ya comprobados: si siguen todos vivos no se consulta WMI (Win32_Process, ~100 ms).
+    readonly System.Collections.Generic.Dictionary<string, System.Collections.Generic.KeyValuePair<int, long>> ayudantesOk = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.KeyValuePair<int, long>>();
+    bool AyudanteVivo(string n)
+    {
+        System.Collections.Generic.KeyValuePair<int, long> k;
+        if (!ayudantesOk.TryGetValue(n, out k)) return false;
+        try { using (var p = Process.GetProcessById(k.Key)) return p.StartTime.Ticks == k.Value && !p.HasExited; } catch (Exception) { return false; }
+    }
     void Ayudantes()
     {
+        if (Array.TrueForAll(ayudantes, AyudanteVivo)) return;
         string id = vmId.ToString(), dir = AppDomain.CurrentDomain.BaseDirectory;
-        var vivos = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var vivos = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase); ayudantesOk.Clear();
         using (var s = new ManagementObjectSearcher("SELECT ProcessId, Name, CommandLine FROM Win32_Process WHERE Name LIKE 'Hv%.exe'"))
             foreach (ManagementObject p in s.Get())
             {
                 string n = (string)p["Name"], c = (string)p["CommandLine"];
                 if (Array.IndexOf(ayudantes, n) < 0) continue;
                 // HvMdns no lleva VmId; sin línea de órdenes legible, se da por bueno (no matar a ciegas).
-                if (n == "HvMdns.exe" || c == null || c.IndexOf(id, StringComparison.OrdinalIgnoreCase) >= 0) vivos.Add(n);
+                if (n == "HvMdns.exe" || c == null || c.IndexOf(id, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    vivos.Add(n);
+                    try { using (var v = Process.GetProcessById((int)(uint)p["ProcessId"])) ayudantesOk[n] = new System.Collections.Generic.KeyValuePair<int, long>(v.Id, v.StartTime.Ticks); } catch (Exception) { }
+                }
                 else try { using (var v = Process.GetProcessById((int)(uint)p["ProcessId"])) v.Kill(); } catch (Exception) { }   // de otra VM
             }
         foreach (string n in ayudantes)
             if (!vivos.Contains(n))
             {
                 Trace.WriteLine("ayudante relanzado: " + n);
-                Process.Start(new ProcessStartInfo(System.IO.Path.Combine(dir, n), n == "HvMdns.exe" ? "" : id)
-                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir }).Dispose();
+                using (var v = Process.Start(new ProcessStartInfo(System.IO.Path.Combine(dir, n), n == "HvMdns.exe" ? "" : id)
+                    { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir }))
+                    try { ayudantesOk[n] = new System.Collections.Generic.KeyValuePair<int, long>(v.Id, v.StartTime.Ticks); } catch (Exception) { }
             }
     }
 
@@ -982,16 +1058,156 @@ class VisorVM : Form
         catch (Exception) { }
         return 99;   // sin saberlo, no se congela nada
     }
-    static void Congelar(bool si)
+    // Congelar nativo (antes: powershell + congelar.ps1, ~1 s de arranque de PowerShell en cada cambio). Mismo orden, mismo mutex y mismo
+    // archivo de registro que congelar.ps1, que sigue sirviendo en el arranque en frío (iniciar.ps1): si cambia una, cambia la otra.
+    [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr h);
+    [DllImport("ntdll.dll")] static extern int NtResumeProcess(IntPtr h);
+    [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr h);
+    delegate bool EnumVentanas(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumVentanas f, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int MessageBoxTimeoutW(IntPtr h, string texto, string titulo, uint tipo, ushort idioma, uint ms);
+    [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint banderas, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr s, ref EntradaProc e);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr s, ref EntradaProc e);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct EntradaProc
     {
+        public uint tam, uso, pid; public UIntPtr heap; public uint modulo, hilos, padre; public int prioridad; public uint banderas;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string exe;
+    }
+    static System.Collections.Generic.Dictionary<int, int> PadresDeProcesos()   // pid -> padre, una sola instantánea (WMI tardaba 1,9 s)
+    {
+        var d = new System.Collections.Generic.Dictionary<int, int>();
+        IntPtr s = CreateToolhelp32Snapshot(2 /* TH32CS_SNAPPROCESS */, 0);
+        if (s == (IntPtr)(-1)) return d;
+        try { var e = new EntradaProc(); e.tam = (uint)Marshal.SizeOf(e); for (bool ok = Process32FirstW(s, ref e); ok; ok = Process32NextW(s, ref e)) d[(int)e.pid] = (int)e.padre; }
+        finally { CloseHandle(s); }
+        return d;
+    }
+    static readonly string listaCongelados = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "surfacedual_congelados.txt");
+    static readonly System.Collections.Generic.HashSet<string> noCongelar = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "VisorVM", "Bandeja", "explorer", "dwm", "csrss", "winlogon", "sihost", "ctfmon", "TextInputHost", "ShellExperienceHost",
+        "StartMenuExperienceHost", "SearchHost", "LockApp", "ApplicationFrameHost", "ShellHost", "SecurityHealthSystray", "Taskmgr",
+        "conhost", "OpenConsole", "WindowsTerminal", "powershell", "pwsh", "cmd", "msedgewebview2",
+        "svchost", "dllhost", "rundll32", "RuntimeBroker", "backgroundTaskHost", "taskhostw", "audiodg", "fontdrvhost" },   // compartidos (Gemini)
+        pesados = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase) {   // sin ventana pero con mucha memoria (1.0.17)
+        "claude", "Codex", "Antigravity", "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "WINWORD", "EXCEL",
+        "POWERPNT", "ONENOTE", "Teams", "ms-teams", "Discord", "Spotify", "slack", "Code", "Photoshop", "Notion", "Figma" };
+    void Congelar(bool si)
+    {
+        var reloj = Stopwatch.StartNew(); string info = "";
+        Mutex mutex = null; bool tengo = false; var procesos = new System.Collections.Generic.List<Process>();
         try
         {
-            string ps1 = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "congelar.ps1");
-            using (var p = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + ps1 + "\" -Accion " + (si ? "Congelar" : "Descongelar"))
-                { UseShellExecute = false, CreateNoWindow = true }))
-                if (!p.WaitForExit(15000)) try { p.Kill(); } catch (Exception) { }   // ~1 s medido; colgado, se corta (lo hecho queda anotado)
+            mutex = new Mutex(false, @"Local\SurfaceDualCongelar");
+            try { tengo = mutex.WaitOne(20000); } catch (AbandonedMutexException) { tengo = true; }
+            if (!tengo) return;   // otra ejecución no termina: no tocar nada (Codex)
+            // Descongelar siempre primero: nunca dos veces congelado, y si una vuelta a Windows se perdió, aquí se arregla.
+            var quedan = new System.Collections.Generic.List<string>();
+            string[] lineas; try { lineas = System.IO.File.ReadAllLines(listaCongelados); } catch (Exception) { lineas = new string[0]; }
+            foreach (string l in lineas)
+            {
+                string[] c = l.Split(','); int id;
+                if (c.Length < 2 || !int.TryParse(c[0].Trim(), out id)) continue;
+                try { using (var p = Process.GetProcessById(id)) if (p.StartTime.Ticks.ToString() == c[1].Trim() && NtResumeProcess(p.Handle) != 0) quedan.Add(l); }   // el que falle, para reintentar
+                catch (ArgumentException) { }   // ya no existe
+                catch (Exception) { quedan.Add(l); }
+            }
+            try { if (quedan.Count > 0) System.IO.File.WriteAllLines(listaCongelados, quedan, System.Text.Encoding.ASCII); else System.IO.File.Delete(listaCongelados); } catch (Exception) { }
+            if (!si) { info = "descongelado"; return; }
+
+            var yo = Process.GetCurrentProcess(); int ses = yo.SessionId;
+            var padres = PadresDeProcesos(); var ancestros = new System.Collections.Generic.HashSet<int>();   // quien llamó (la Bandeja, o la sesión que lo prueba) no se toca
+            for (int i = 0, x = yo.Id; i < 32 && x != 0; i++) { ancestros.Add(x); if (!padres.TryGetValue(x, out x)) break; }
+            var conVentana = new System.Collections.Generic.HashSet<int>();   // como MainWindowHandle: ventana visible sin dueño
+            EnumWindows((h, l) => { uint pid; if (IsWindowVisible(h) && GetWindow(h, 4 /* GW_OWNER */) == IntPtr.Zero) { GetWindowThreadProcessId(h, out pid); conVentana.Add((int)pid); } return true; }, IntPtr.Zero);
+            foreach (var p in Process.GetProcesses())
+            {
+                bool dentro = false; try { dentro = p.SessionId == ses && !ancestros.Contains(p.Id); } catch (Exception) { }
+                if (dentro) procesos.Add(p); else p.Dispose();
+            }
+            // Programas con ventana, más por su nombre los que más memoria suelen gastar (IA, navegadores, Office, edición y chat).
+            var nombres = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in procesos)
+                if ((conVentana.Contains(p.Id) || pesados.Contains(p.ProcessName)) && !noCongelar.Contains(p.ProcessName) && !p.ProcessName.StartsWith("Hv", StringComparison.OrdinalIgnoreCase)) nombres.Add(p.ProcessName);
+            int n = 0;
+            foreach (var p in procesos)
+            {
+                if (!nombres.Contains(p.ProcessName)) continue;
+                try
+                {
+                    IntPtr h = p.Handle; long ini = p.StartTime.Ticks;   // el handle ANTES de anotar: un programa elevado falla aquí y no deja línea huérfana
+                    System.IO.File.AppendAllText(listaCongelados, p.Id + "," + ini + "\r\n", System.Text.Encoding.ASCII);   // anotado ANTES de congelar: si se corta, nada queda sin anotar (Codex)
+                    if (NtSuspendProcess(h) == 0) n++;   // descongelar uno que no llegó a congelarse no le hace nada
+                } catch (Exception) { }   // sin permiso (programa como administrador): se deja
+            }
+            // Después de congelar: vaciar la memoria de los programas de la sesión (menos lo que dibuja la pantalla y Surface Dual).
+            foreach (var p in procesos)
+            {
+                string nom = p.ProcessName;
+                if (nom.Equals("VisorVM", StringComparison.OrdinalIgnoreCase) || nom.Equals("dwm", StringComparison.OrdinalIgnoreCase) || nom.Equals("csrss", StringComparison.OrdinalIgnoreCase) ||
+                    nom.Equals("winlogon", StringComparison.OrdinalIgnoreCase) || nom.StartsWith("Hv", StringComparison.OrdinalIgnoreCase)) continue;
+                try { EmptyWorkingSet(p.Handle); } catch (Exception) { }
+            }
+            string otras = AvisarOtrasVm();
+            info = "congelados: " + n + " procesos de " + nombres.Count + " programas (" + string.Join(", ", nombres) + "); otras VM: " + otras;
         }
-        catch (Exception e) { Trace.WriteLine("congelar: " + e.Message); }
+        catch (Exception e) { Trace.WriteLine("congelar: " + e.Message); info = "error " + e.Message; }
+        finally
+        {
+            foreach (var p in procesos) p.Dispose();
+            if (tengo) try { mutex.ReleaseMutex(); } catch (Exception) { }
+            if (mutex != null) mutex.Dispose();
+            try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_tiempos.log"),
+                string.Format("{0:o} congelar si={1} ms={2:F0} {3}\r\n", DateTime.Now, si, reloj.Elapsed.TotalMilliseconds, info.Length > 300 ? info.Substring(0, 300) : info)); } catch { }
+        }
+    }
+    // Otras máquinas virtuales encendidas (WSL, Docker, el Cowork de Claude...): no se pueden congelar sin riesgo de que pierdan lo que hacen, y
+    // con 16 GB son lo que más memoria gasta. Aviso una vez mientras sigan las mismas (hcsdiag: VM, estado, id, dueño). Devuelve sus nombres.
+    string AvisarOtrasVm()
+    {
+        var ids = new System.Collections.Generic.List<string>(); var nombres = new System.Collections.Generic.SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using (var h = Process.Start(new ProcessStartInfo("hcsdiag.exe", "list") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
+            {
+                var salida = h.StandardOutput.ReadToEndAsync();
+                if (!salida.Wait(5000)) { try { h.Kill(); } catch (Exception) { } return ""; }
+                foreach (string l in salida.Result.Split('\n'))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(l.TrimEnd('\r'), @"^\s*VM,\s*Running,\s*(\S+),\s*(\S.*)$");
+                    if (!m.Success || m.Groups[1].Value.Equals(vmId.ToString(), StringComparison.OrdinalIgnoreCase)) continue;
+                    string d = m.Groups[2].Value.Trim();
+                    ids.Add(m.Groups[1].Value); nombres.Add(d == "WSL" ? "Linux (WSL) / Docker" : d == "VMMS" ? "Hyper-V" : d);
+                }
+            }
+        }
+        catch (Exception) { return ""; }
+        ids.Sort(StringComparer.OrdinalIgnoreCase);   // por Id: otra VM del mismo tipo también avisa (Codex)
+        string clave = string.Join(",", ids), lista = string.Join(", ", nombres), marca = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "surfacedual_aviso_vm.txt");
+        try
+        {
+            string previa = null; if (System.IO.File.Exists(marca)) foreach (string l in System.IO.File.ReadLines(marca)) { previa = l; break; }
+            if (clave == "") System.IO.File.Delete(marca);
+            else if (clave != previa)
+            {
+                System.IO.File.WriteAllText(marca, clave + "\r\n");
+                string t = string.Format(Idioma.T("En este equipo hay otras máquinas virtuales encendidas: {0}. Gastan mucha memoria y no se pueden pausar sin riesgo. Con 16 GB, ciérralas para que Android vaya estable (por ejemplo, sal de Claude desde su icono junto al reloj, cierra Docker o usa wsl --shutdown).",
+                    "Other virtual machines are running on this PC: {0}. They use a lot of memory and can't be paused safely. With 16 GB, close them so Android runs stable (for example, quit Claude from its icon next to the clock, close Docker, or run wsl --shutdown)."), lista);
+                // Aparte (no frena la vuelta a Android), por encima del Visor (0x40000 = siempre encima); se cierra solo a los 20 s.
+                new Thread(() => MessageBoxTimeoutW(IntPtr.Zero, t, "Surface Dual", 48 | 0x40000, 0, 20000)) { IsBackground = true }.Start();
+            }
+        }
+        catch (Exception) { }
+        return lista;
+    }
+    static void EcoPropio(bool si)
+    {
+        var e = new Estrangular { version = 1, control = si ? 1u : 0u, estado = si ? 1u : 0u };
+        try { SetProcessInformation(Process.GetCurrentProcess().Handle, 4 /* ProcessPowerThrottling */, ref e, Marshal.SizeOf(e)); } catch (Exception) { }
     }
     // Pausar (9) y reanudar (2) en orden de llegada, fuera del hilo de la interfaz (Msvm_ComputerSystem.RequestStateChange).
     void HiloVm()
@@ -1008,8 +1224,9 @@ class VisorVM : Form
                         foreach (ManagementObject o in s.Get()) vm = o;
                 if (vm == null) continue;
                 // Solo con Android a la vista: Avisos.cs reanuda la VM cada 15 min con Windows delante (Gemini).
+                if (estado == 2) EcoPropio(false);   // antes de reanudar: el Visor a pleno rendimiento
                 if (estado == 2 && congelar && visible.WaitOne(0)) Congelar(true);   // primero congelar y limpiar Windows, después reanudar Android
-                if (estado == 9) { vmActiva.Reset(); MusicaCompartida.Quitar(); }   // antes de pausar: nadie reintenta contra la VM congelada; sus botones no responderían
+                if (estado == 9) { vmActiva.Reset(); vmPausada.Set(); MusicaCompartida.Quitar(); }   // antes de pausar: nadie reintenta contra la VM congelada; sus botones no responderían
                 var p = vm.GetMethodParameters("RequestStateChange");
                 p["RequestedState"] = estado;
                 vm.InvokeMethod("RequestStateChange", p, null);   // 4096 = trabajo asíncrono iniciado; 32775 = ya en ese estado
@@ -1023,16 +1240,17 @@ class VisorVM : Form
                 }
                 // Tras desbloquear Windows o salir del reposo no llega OnActivated ni hay cuadro nuevo: quedaba negro (0.c, 16/11).
                 // Oculto (ventana de avisos): sin la tecla de despertar, la pantalla de Android sigue como estaba.
-                if (estado == 9 && congelar) Congelar(false);   // ya en pausa: Windows vuelve tal como estaba
+                if (estado == 9 && congelar) Congelar(false);
+                if (estado == 9) EcoPropio(true);   // en pausa solo queda dormir: EcoQoS al propio Visor   // ya en pausa: Windows vuelve tal como estaba
                 if (estado == 2)
                 {
                     BeginInvoke((Action)(() => { if (visible.WaitOne(0)) { Despertar(); Invalidate(); } }));
-                    vmActiva.Set();   // reintentos al momento
+                    vmPausada.Reset(); vmActiva.Set();   // reintentos al momento (primero el flanco de pausa: sin parpadeo en los ayudantes)
                     MusicaCompartida.Pedir();   // si la conexión con el launcher sobrevivió a la pausa
                     try { Ayudantes(); } catch (Exception e) { Trace.WriteLine("ayudantes: " + e.Message); }
                 }
             }
-            catch { vm = null; vmActiva.Set(); }   // VM rearmada (otro objeto): se busca de nuevo en la siguiente orden; sin saber su estado, reintentos normales
+            catch { vm = null; vmPausada.Reset(); vmActiva.Set(); }   // VM rearmada (otro objeto): se busca de nuevo en la siguiente orden; sin saber su estado, reintentos normales
     }
 
     // "Cambiar a Windows" del launcher: Android no llega al host (firewall), así que el Visor se conecta al launcher
@@ -1101,13 +1319,18 @@ class VisorVM : Form
 
     // IP de la VM: su MAC (WMI de Hyper-V) en la tabla ARP, donde el Default Switch la deja como entrada permanente.
     [DllImport("iphlpapi.dll")] static extern int GetIpNetTable(IntPtr tabla, ref int tam, bool ordenar);
+    volatile string macVm;   // shortcut: la MAC no cambia mientras viva este Visor (otra VM = otro Visor); WMI solo la primera vez
     string IpVm()
     {
-        string mac = null;
-        using (var s = new ManagementObjectSearcher(@"root\virtualization\v2", "SELECT InstanceID, Address FROM Msvm_SyntheticEthernetPortSettingData"))
-            foreach (ManagementObject o in s.Get())
-                if (((string)o["InstanceID"]).StartsWith("Microsoft:" + vmId, StringComparison.OrdinalIgnoreCase)) mac = (string)o["Address"];
-        if (string.IsNullOrEmpty(mac)) return null;
+        string mac = macVm;
+        if (mac == null)
+        {
+            using (var s = new ManagementObjectSearcher(@"root\virtualization\v2", "SELECT InstanceID, Address FROM Msvm_SyntheticEthernetPortSettingData"))
+                foreach (ManagementObject o in s.Get())
+                    if (((string)o["InstanceID"]).StartsWith("Microsoft:" + vmId, StringComparison.OrdinalIgnoreCase)) mac = (string)o["Address"];
+            if (string.IsNullOrEmpty(mac)) return null;
+            macVm = mac;
+        }
         int n = 0; GetIpNetTable(IntPtr.Zero, ref n, false);
         IntPtr t = Marshal.AllocHGlobal(n);
         try
@@ -1137,6 +1360,8 @@ class VisorVM : Form
         try { sockActual?.Close(); } catch { }
         try { entrada?.Close(); } catch { } entrada = null;
         base.OnFormClosed(e);
+        despertarRender.Set();
+        if (hiloRender != null && !hiloRender.Join(2000)) return;   // el hilo sigue dentro de D3D (Present): mejor fugar el dispositivo que liberarlo bajo sus pies
         if (pantalla != null) { pantalla.Dispose(); pantalla = null; }
     }
 
@@ -1180,6 +1405,7 @@ class VisorVM : Form
             try
             {
                 s = new Socket((AddressFamily)34, SocketType.Stream, (ProtocolType)1); // HV_PROTOCOL_RAW
+                s.SetSocketOption((SocketOptionLevel)1, (SocketOptionName)1, Rapido() ? 400 : 1000);   // HVSOCKET_CONNECT_TIMEOUT (no 30 s)
                 s.Connect(ep); vistaEncendida = true;   // conectó: Android estaba encendido (Codex, Gemini)
                 sockActual = s;
 
@@ -1199,6 +1425,7 @@ class VisorVM : Form
                     int nRect = (int)BitConverter.ToUInt32(cabecera, 24);
 
                     uint version = BitConverter.ToUInt32(cabecera, 4);
+                    uint hzCab = BitConverter.ToUInt32(cabecera, 36); if (hzCab >= 1 && hzCab <= 240) { hzSf = (int)hzCab; hzSfMs = Environment.TickCount; }
                     int escala = version == 1 ? 1 : (int)BitConverter.ToUInt32(cabecera, 28);
                     bool v4 = version == 4;   // capa de vídeo DEVICE: registro de 52 bytes; nRect puede ser 0
                     bool bc1 = (version == 3 || v4) && BitConverter.ToUInt32(cabecera, 20) == 71;
@@ -1285,36 +1512,45 @@ class VisorVM : Form
                         try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_cuadros.log"),
                             string.Format("{0:HH:mm:ss.fff} id={1} rects={2} area={3}% brillo={4} negro={5}% {6} r={7},{8},{9}x{10} abajo={11}/{12}%\r\n", DateTime.Now, id, nRect,
                                 dArea * 100 / ((long)nw * nh), dN > 0 ? dSuma / dN : -1, dN > 0 ? dNeg * 100 / dN : -1, bc1 ? "bc1" : "rgba",
-                                rectangulos[0].X, rectangulos[0].Y, rectangulos[0].Width, rectangulos[0].Height,
+                                (rectangulos.Count > 0 ? rectangulos[0] : Rectangle.Empty).X, (rectangulos.Count > 0 ? rectangulos[0] : Rectangle.Empty).Y, (rectangulos.Count > 0 ? rectangulos[0] : Rectangle.Empty).Width, (rectangulos.Count > 0 ? rectangulos[0] : Rectangle.Empty).Height,
                                 aN > 0 ? aSuma / aN : -1, aN > 0 ? aNeg * 100 / aN : -1)); } catch { }
                         dSuma = dN = dNeg = dArea = aSuma = aN = aNeg = 0;
                     }
-                    bool presentado = false;
-                    Invoke((Action)(() =>
+                    // Hilo de render propio (29/11): subir, dibujar y Present salen del hilo de la ventana, que queda libre para los toques.
+                    // El ack se manda al terminar de subir (los búferes ya están consumidos) y no al acabar el Present: la red lee el
+                    // cuadro siguiente mientras el panel espera su vsync. Como mucho un cuadro en vuelo: Android sigue marcando el paso.
+                    bool subidoOk = false;
+                    long tRecibido = Stopwatch.GetTimestamp();
+                    var subido = new ManualResetEventSlim(false);   // uno por cuadro: el Set tardío de un cuadro no despierta la espera del siguiente
+                    EnRender(() =>
                     {
-                        if (terminar) return;
-                        var reloj = Stopwatch.StartNew();
-                        if (sinPresentar) presentado = true;   // medición: recibir y confirmar sin dibujar
-                        else
+                        try
                         {
-                            AsegurarTamano(nw, nh);
-                            for (int i = 0; i < rectangulos.Count; i++) {
-                                Rectangle r = rectangulos[i];
-                                pantalla.Subir(r.X, r.Y, r.Width, r.Height, bloques[i], escala, bc1);
+                            if (terminar) return;
+                            var reloj = Stopwatch.StartNew();
+                            bool presentado = true;
+                            if (!sinPresentar)
+                            {
+                                AsegurarTamano(nw, nh);
+                                for (int i = 0; i < rectangulos.Count; i++) {
+                                    Rectangle r = rectangulos[i];
+                                    pantalla.Subir(r.X, r.Y, r.Width, r.Height, bloques[i], escala, bc1);
+                                }
+                                pantalla.Video(hayVideo, videoDestino, videoRecorte, videoAncho, videoAlto, videoNuevo ? bufVideo : null);
                             }
-                            pantalla.Video(hayVideo, videoDestino, videoRecorte, videoAncho, videoAlto, videoNuevo ? bufVideo : null);
-                            presentado = enFondo || pantalla.Presentar(ClientSize, Destino());   // en fondo: recibe y guarda, sin ventana
-                        }
-                        msActualizacion += reloj.Elapsed.TotalMilliseconds;
-                        if (presentado) {
+                            subidoOk = true; subido.Set();
+                            if (!sinPresentar && !enFondo) presentado = pantalla.Presentar(ClientSize, Destino());   // en fondo: recibe y guarda, sin ventana
+                            msActualizacion += reloj.Elapsed.TotalMilliseconds;
+                            if (!presentado) { try { sockActual?.Close(); } catch { } return; }   // sin Present no hay cuadro bueno: cerrar fuerza la reconexión y la pantalla completa
                             if (!primerCuadro)   // tiempo de cambio Windows -> Android (lo lee medir.ps1)
                             {
                                 primerCuadro = true;
-                                if (encendiendo != null) { encendiendo.Guardar(); Controls.Remove(encendiendo); encendiendo.Dispose(); encendiendo = null; }
+                                try { BeginInvoke((Action)(() => { if (encendiendo != null) { encendiendo.Guardar(); Controls.Remove(encendiendo); encendiendo.Dispose(); encendiendo = null; } })); } catch (InvalidOperationException) { }
                                 try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_tiempos.log"),
                                     string.Format("{0:o} primer_cuadro_ms={1:F0}\r\n", DateTime.Now, (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds)); } catch { }
                             }
                             msCopia = msActualizacion;
+                            if (medir) MedirCuadro(tRecibido);
                             cuadros++;
                             Interlocked.Increment(ref cuadrosHz);
                             bytes += bytesCuadro;
@@ -1326,13 +1562,18 @@ class VisorVM : Form
                                 cuadros = 0;
                                 bytes = 0;
                                 crono.Restart();
-                                Text = string.Format(Idioma.T("VisorVM - {0:F1} fps | {1:F1} MB/s | subida+present: {2:F2} ms ({3}x{4})", "VisorVM - {0:F1} fps | {1:F1} MB/s | upload+present: {2:F2} ms ({3}x{4})"),
+                                if (medir) MedirVolcar();
+                                string titulo = string.Format(Idioma.T("VisorVM - {0:F1} fps | {1:F1} MB/s | subida+present: {2:F2} ms ({3}x{4})", "VisorVM - {0:F1} fps | {1:F1} MB/s | upload+present: {2:F2} ms ({3}x{4})"),
                                     fps, mbps, msCopia, ancho, alto);
+                                try { BeginInvoke((Action)(() => Text = titulo)); } catch (InvalidOperationException) { }
                             }
-
                         }
-                    }));
-                    if (!presentado) break; // Sin SDOK: al reconectar se recibe de nuevo la pantalla completa.
+                        catch (Exception ex) { falloRender = ex; try { sockActual?.Close(); } catch { } }   // DEVICE_REMOVED tras subido.Set: la red ya pudo mandar SDOK; cerrar fuerza la reconexión
+                        finally { subido.Set(); }   // pase lo que pase, la red no se queda esperando
+                    });
+                    while (!subido.Wait(200) && !terminar) { }
+                    if (falloRender != null) { var f = falloRender; falloRender = null; throw new System.Reflection.TargetInvocationException(f); }
+                    if (!subidoOk) break; // Sin SDOK: al reconectar se recibe de nuevo la pantalla completa.
                     if (terminar) break;
                     listo[3] = (byte)((cabecera[32] & 1) != 0 && capaVideo ? 0x34 : 0x4B);   // el composer sabe v4: pedirlo
                     listo[4] = (byte)id; listo[5] = (byte)(id >> 8);
@@ -1356,9 +1597,13 @@ class VisorVM : Form
                 if (s != null) { try { s.Close(); } catch { } if (sockActual == s) sockActual = null; }
             }
             if (!terminar && AndroidApagado()) { try { BeginInvoke((Action)Apagar); } catch (InvalidOperationException) { } return; }   // ventana ya cerrada (Gemini)
-            if (!terminar) Reintentar(1000);
+            if (!terminar) Reintentar(Rapido() && vistaEncendida ? 100 : 1000);   // el canal se ofrece a ~8 s del clic: sondeo corto solo con la VM ya encendida y hasta el primer cuadro
         }
     }
+    // Fase rápida de conexión (H3): hasta el primer cuadro y como mucho 60 s desde que se abrió o Android se reencendió,
+    // para que una VM que no enciende no deje un bucle de 100 ms consultando WMI para siempre.
+    DateTime rapidoHasta = DateTime.Now.AddSeconds(60);
+    bool Rapido() { return !primerCuadro && DateTime.Now < rapidoHasta; }
 
     // Issue #4 (BeShO-ShO): apagar desde el menú de Android deja la VM en Off sin avisar al Visor, que se quedaba con el último
     // cuadro reintentando para siempre (y con ayudantes, giro y frecuencia de Android). Si la VM sigue apagada 6 s seguidos (no es
@@ -1375,7 +1620,15 @@ class VisorVM : Form
                 foreach (ManagementObject o in b.Get()) apagada = Convert.ToUInt16(o["EnabledState"]) == 3;   // 3 = apagada
         }
         catch (Exception) { }
-        if (!apagada) { vistaEncendida = true; apagadaDesde = DateTime.MaxValue; return false; }
+        if (!apagada)
+        {
+            if (apagadaDesde != DateTime.MaxValue)   // vista encendida, apagada y otra vez encendida (p. ej. el reinicio de vigilar_arranque.ps1)
+            {
+                primerCuadro = false; rapidoHasta = DateTime.Now.AddSeconds(60);   // fase rápida e intro otra vez hasta su primer cuadro
+                try { BeginInvoke((Action)(() => { if (encendiendo == null) { encendiendo = new Arranque { Dock = DockStyle.Fill }; Controls.Add(encendiendo); encendiendo.BringToFront(); } })); } catch (InvalidOperationException) { }
+            }
+            vistaEncendida = true; apagadaDesde = DateTime.MaxValue; return false;
+        }
         if (!vistaEncendida) return false;   // arranque en frío: el Visor abre antes que Start-VM (congelar, liberar memoria...) (Gemini)
         if (apagadaDesde == DateTime.MaxValue) apagadaDesde = DateTime.Now;
         return (DateTime.Now - apagadaDesde).TotalSeconds >= 6;
@@ -1449,7 +1702,7 @@ sealed class Arranque : Control
         Idioma.T("Peleando por la RAM…", "Fighting for RAM…"), Idioma.T("Calentando la tarjeta gráfica…", "Warming up the graphics card…"),
         Idioma.T("Acomodando tus apps…", "Arranging your apps…"), Idioma.T("Poniendo la mesa…", "Setting the table…"), Idioma.T("Casi listo…", "Almost ready…") };
     readonly Stopwatch reloj = Stopwatch.StartNew();
-    readonly System.Windows.Forms.Timer animacion = new System.Windows.Forms.Timer { Interval = 33 };
+    readonly System.Windows.Forms.Timer animacion = new System.Windows.Forms.Timer { Interval = 100 };   // la barra avanza ~1 px cada 100 ms
     readonly int esperadoMs = (Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "ArranqueMs", 36000) as int?) ?? 36000;
     static readonly Color acento = Color.FromArgb(0x4C, 0xC2, 0xFF), verde = Color.FromArgb(0x3D, 0xDC, 0x84);
 
@@ -1457,7 +1710,8 @@ sealed class Arranque : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
         BackColor = Color.Black;
-        animacion.Tick += (s, e) => Invalidate();
+        // Solo cambian la barra y la frase (de cy+15u a ~cy+20u): repintar la pantalla entera gastaba ~58 % de un núcleo
+        animacion.Tick += (s, e) => { float u = Math.Min(Width, Height) / 100f; Invalidate(Rectangle.Ceiling(new RectangleF(Width / 2f - 25 * u, Height * 0.42f + 14 * u, 50 * u, 8 * u))); };
         animacion.Start();
     }
 

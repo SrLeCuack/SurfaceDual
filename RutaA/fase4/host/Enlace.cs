@@ -38,11 +38,15 @@ public static class Enlace
         lock (Cerrojo) activo = si;
         GiroCompartido.Mostrado(si);
         ControlesCompartidos.Ubicacion(null);   // la ubicación de Windows solo corre con Android delante
+        ControlesCompartidos.Brillo(si);
         if (si)
-        {
-            ControlesCompartidos.Republicar();
-            ControlesCompartidos.Enviar("despierta", "1");   // vuelve de la pausa: el agente corta las conexiones de push muertas
-        }
+            // Fuera del hilo de la ventana: Republicar hace WMI de brillo, volumen y batería (30-400 ms medidos en Cambiar).
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool a; lock (Cerrojo) a = activo; if (!a) return;   // ya oculto otra vez: nada que publicar
+                ControlesCompartidos.Republicar();
+                ControlesCompartidos.Enviar("despierta", "1");   // vuelve de la pausa: el agente corta las conexiones de push muertas
+            });
         else ControlesCompartidos.RestaurarAhorro();   // el ahorro que pidió Android no sigue en modo Windows
     }
 }
@@ -202,7 +206,13 @@ static class ControlesCompartidos
     static IAudioEndpointVolume vol;
     static readonly AvisoVolumen avisoVol = new AvisoVolumen();
     static readonly AvisoDispositivo avisoDisp = new AvisoDispositivo();
-    static ManagementEventWatcher brillo;
+    static ManagementEventWatcher brillo; static bool brilloQuiere = true; static readonly object cerrojoBrillo = new object();
+    // Con Android oculto (VM en pausa) nadie usa el brillo: el watcher WMI no despierta el Visor; vuelve con Mostrado(true).
+    public static void Brillo(bool si)
+    {
+        lock (cerrojoBrillo) brilloQuiere = si;   // el deseado se guarda ya; el trabajador aplica siempre el último, aunque lleguen desordenados
+        ThreadPool.QueueUserWorkItem(_ => { lock (cerrojoBrillo) { try { if (brillo != null) { if (brilloQuiere) brillo.Start(); else brillo.Stop(); } } catch (Exception e) { Trace.WriteLine("brillo: " + e.Message); } } });
+    }
     static IReadOnlyList<Radio> radios = new Radio[0];
     static System.Threading.Tasks.Task radioPendiente;
     static readonly object radioCerrojo = new object();
@@ -217,7 +227,7 @@ static class ControlesCompartidos
             {
                 brillo = new ManagementEventWatcher(@"root\wmi", "SELECT * FROM WmiMonitorBrightnessEvent");
                 brillo.EventArrived += (s, e) => { if (Environment.TickCount - briLocal > 1000) Enviar("bri", Convert.ToString(e.NewEvent["Brightness"])); };
-                brillo.Start();
+                lock (cerrojoBrillo) { if (brilloQuiere) brillo.Start(); }
             }
             catch (Exception e) { Trace.WriteLine("brillo: " + e.Message); }
             try
@@ -233,6 +243,7 @@ static class ControlesCompartidos
             Microsoft.Win32.SystemEvents.TimeChanged += (s, e) => EnviarRegion();
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += (s, e) => { if (e.Category == Microsoft.Win32.UserPreferenceCategory.Locale) EnviarRegion(); };
 
+            var desdeEncender = Stopwatch.StartNew();   // el primer minuto tras encender se reintenta cada 1 s (el agente de Android aún no escucha)
             while (true)
             {
                 try
@@ -241,7 +252,8 @@ static class ControlesCompartidos
                     if (!string.IsNullOrEmpty(ip))
                     {
                         var c = new TcpClient();
-                        c.Connect(ip, 4449);
+                        try { if (!c.ConnectAsync(ip, 4449).Wait(1000)) throw new TimeoutException(); }   // un SYN sin respuesta colgaba ~21 s
+                        catch { c.Close(); throw; }   // también si se rechaza antes de 1 s (AggregateException): sin fuga por reintento
                         c.SendTimeout = 500;
                         lock (cerrojo) { if (cliente != null) cliente.Close(); cliente = c; ultimo.Clear(); pendientes.Clear(); }
                         Republicar();
@@ -252,7 +264,7 @@ static class ControlesCompartidos
                     }
                 }
                 catch (Exception e) { Trace.WriteLine("enlace: " + e.Message); }
-                VisorVM.Reintentar(5000);   // con la VM en pausa, ni WMI ni conexión hasta reanudar
+                VisorVM.Reintentar(desdeEncender.ElapsedMilliseconds < 60000 ? 1000 : 5000);   // con la VM en pausa, ni WMI ni conexión hasta reanudar
             }
         }) { IsBackground = true }.Start();
     }

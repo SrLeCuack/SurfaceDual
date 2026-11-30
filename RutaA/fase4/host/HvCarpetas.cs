@@ -66,7 +66,9 @@ static class HvCarpetas
     // Archivo solo en la nube (OneDrive "a petición"): no se muestra; abrirlo (o que la galería lo indexe) lo descargaría
     // entero (150 GB aquí). "Mantener siempre en este dispositivo" en Windows lo hace aparecer en Android.
     static bool EnNube(Datos d) => (d.Atrib & FileAttributes.Directory) == 0 && (((int)d.Atrib & 0x00400000) != 0 || (d.Atrib & FileAttributes.Offline) != 0);
-    static bool Excluida(string ruta) => Fuera.Any(f => string.Equals(ruta, f, StringComparison.OrdinalIgnoreCase));
+    // 29/11: node_modules y .git (miles de archivos de programador en Documentos) hacían que MediaProvider los indexara sin parar (11 min de CPU y un wakelock largo medidos); no son contenido para Android.
+    static bool Ruido(string nombre) => string.Equals(nombre, "node_modules", StringComparison.OrdinalIgnoreCase) || string.Equals(nombre, ".git", StringComparison.OrdinalIgnoreCase);
+    static bool Excluida(string ruta) => Ruido(Path.GetFileName(ruta)) || Fuera.Any(f => string.Equals(ruta, f, StringComparison.OrdinalIgnoreCase));
 
     static bool NombreValido(string n)
     {
@@ -522,6 +524,7 @@ static class HvCarpetas
         var dir = Path.GetDirectoryName(ruta);
         if (dir == null || dir.Length < raiz.Length) return;
         DateTime t; if (propios.TryGetValue(dir, out t) && DateTime.UtcNow - t < TimeSpan.FromSeconds(5)) return;   // lo hizo Android
+        if (ruta.Substring(raiz.Length).Split('\\').Any(Ruido)) return;
         foreach (var f in Fuera) if (ruta.StartsWith(f + "\\", StringComparison.OrdinalIgnoreCase) || string.Equals(ruta, f, StringComparison.OrdinalIgnoreCase)) return;
         lock (pendientes) pendientes.Add(nombre + dir.Substring(raiz.Length).Replace('\\', '/'));
         espera.Change(2000, Timeout.Infinite);   // 2 s sin cambios: un solo aviso por tanda
@@ -618,7 +621,7 @@ static class HvCarpetas
         var s = tcp != 0 ? new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) : new Socket((AddressFamily)34, SocketType.Stream, (ProtocolType)1);
         try
         {
-            if (tcp != 0) { s.NoDelay = true; s.Connect(System.Net.IPAddress.Loopback, tcp); } else s.Connect(new HvEndPoint(vm, servicio));
+            if (tcp != 0) { s.NoDelay = true; s.Connect(System.Net.IPAddress.Loopback, tcp); } else { s.SetSocketOption((SocketOptionLevel)1, (SocketOptionName)1, 1000); s.Connect(new HvEndPoint(vm, servicio)); }   // HVSOCKET_CONNECT_TIMEOUT: un connect temprano cuelga 30 s
             s.Send(new[] { (byte)tipo }); return s;
         }
         catch { s.Dispose(); throw; }

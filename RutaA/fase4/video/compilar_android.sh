@@ -63,10 +63,10 @@ if [ ! -f $I/lib/libavcodec.a ]; then
 fi
 
 # Mesa VA (d3d12) sin EGL/DRI: así meson construye el driver VA suelto (con DRI va dentro de libgallium_dri).
-# Árbol de /opt/mesa con sus parches + pantalla sin DRM (null winsys -> GALLIUM_DRIVER=d3d12).
-M=$O/mesa
+# Árbol de /opt/mesa26 con sus parches + pantalla sin DRM (null winsys -> GALLIUM_DRIVER=d3d12).
+M=$O/mesa26
 if [ ! -f $M/src/meson.build ]; then
-  mkdir -p $M; cp -a /opt/mesa/src $M/src
+  mkdir -p $M; cp -a /opt/mesa26/src $M/src
 fi
 cd $M/src
 grep -q "SurfaceDual: sin DRM" src/gallium/auxiliary/vl/vl_winsys_drm.c || perl -0pi -e \
@@ -80,6 +80,8 @@ grep -q "SurfaceDual: winsys nulo" src/gallium/auxiliary/pipe-loader/pipe_loader
   's/#if !DETECT_OS_ANDROID\n(      \{\n         \.name = "null",)/#if 1   \/\/ SurfaceDual: winsys nulo también en Android (VA)\n$1/g' \
   src/gallium/auxiliary/pipe-loader/pipe_loader_sw.c
 grep -q "SurfaceDual: winsys nulo" src/gallium/auxiliary/pipe-loader/pipe_loader_sw.c
+# shortcut: Mesa 26 solo compila u_blitter/NIR (los usa d3d12 con gráficos, como en 25) si hay GL, Vulkan o un
+# codificador, así que va h264enc aunque el Codec2 no codifica; quitarlo si upstream separa esa condición.
 if [ ! -f $M/build/build.ninja ]; then
   meson setup $M/build --cross-file $O/cruz.txt --force-fallback-for=libdrm,directx-headers -Dbuildtype=release -Dplatforms=android \
     -Dandroid-stub=true -Dplatform-sdk-version=35 -Dgallium-drivers=d3d12 -Dvulkan-drivers= -Degl=disabled -Dgles2=disabled -Dopengl=false \
@@ -87,7 +89,7 @@ if [ ! -f $M/build/build.ninja ]; then
     -Dvalgrind=disabled -Dlibunwind=disabled -Dandroid-libbacktrace=disabled -Dallow-fallback-for=libdrm -Dlibdrm:amdgpu=disabled \
     -Dlibdrm:radeon=disabled -Dlibdrm:nouveau=disabled -Dlibdrm:intel=disabled -Dlibdrm:freedreno=disabled -Dlibdrm:vc4=disabled \
     -Dlibdrm:etnaviv=disabled -Dlibdrm:exynos=disabled -Dlibdrm:omap=disabled -Dlibdrm:tegra=disabled -Dlibdrm:vmwgfx=disabled \
-    -Dlibdrm:tests=false -Dgallium-va=enabled -Dgallium-d3d12-video=enabled -Dvideo-codecs=h264dec,h265dec,vp9dec,av1dec \
+    -Dlibdrm:tests=false -Dgallium-va=enabled -Dgallium-d3d12-video=enabled -Dvideo-codecs=h264dec,h265dec,vp9dec,av1dec,h264enc \
     >$O/mesa-setup.log 2>&1 || { tail -30 $O/mesa-setup.log; exit 1; }
 fi
 ninja -C $M/build src/gallium/targets/va/libgallium_drv_video.so 2>&1 | tail -5
