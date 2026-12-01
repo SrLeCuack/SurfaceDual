@@ -172,10 +172,14 @@ $f4 = Join-Path $Destino 'RutaA\fase4'
 # Android funcionando; revisión Codex/Gemini). Los discos anteriores quedan como *.anterior hasta que arranque (fase 6).
 $imgNueva = Get-Content (Join-Path $Origen 'instalador\imagen.txt') -ErrorAction SilentlyContinue | Select-Object -First 1
 $imgHecha = Get-Content (Join-Path $Destino 'instalador\imagen_instalada.txt') -ErrorAction SilentlyContinue | Select-Object -First 1
+# Al retomar, siempre los programas de ESTA versión (también si se cortó antes de tener android.vhdx: si no, la fase 3 usaría
+# el armar.sh viejo de $Destino; revisión Codex y Gemini). Sin discos, descargas ni el Linux auxiliar.
+if ($Origen -ne $Destino -and $hecho.Copiado -and -not $hecho.Launcher -and -not $Simular) {
+  & robocopy.exe $Origen $Destino /E /XF *.vhdx *.avhdx *.vhd launcher_instalado.txt imagen_instalada.txt /XD descargas wsl .git /R:3 /W:3 /NFL /NDL /NJH /NJS /NP | Out-Null
+  if ($LASTEXITCODE -ge 8) { throw (T "No se pudo copiar a $Destino (código $LASTEXITCODE). Reinicie Windows y repita Instalar.cmd." "Could not copy to $Destino (code $LASTEXITCODE). Restart Windows and run Instalar.cmd again.") }
+}
 if ($Origen -ne $Destino -and $hecho.Copiado -and -not $hecho.Launcher -and $imgNueva -ne $imgHecha -and (Test-Path (Join-Path $f4 'android.vhdx'))) {
-  Hacer (T 'esta instalación no terminó y su Android es de otra versión: copiar los programas nuevos y rearmar Android (sus datos se conservan, 5-10 minutos)' 'this installation did not finish and its Android is from another version: copy the new programs and rebuild Android (your data is kept, 5-10 minutes)') {
-    & robocopy.exe $Origen $Destino /E /XF *.vhdx *.avhdx *.vhd launcher_instalado.txt imagen_instalada.txt /XD descargas wsl .git /R:3 /W:3 /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw (T "No se pudo copiar a $Destino (código $LASTEXITCODE). Reinicie Windows y repita Instalar.cmd." "Could not copy to $Destino (code $LASTEXITCODE). Restart Windows and run Instalar.cmd again.") }
+  Hacer (T 'esta instalación no terminó y su Android es de otra versión: rearmar Android con los programas nuevos (sus datos se conservan, 5-10 minutos)' 'this installation did not finish and its Android is from another version: rebuild Android with the new programs (your data is kept, 5-10 minutes)') {
     if ((Get-VM -Name $VM -ErrorAction SilentlyContinue).State -notin $null, 'Off') { & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $f4 'apagar.ps1') }
     if ((Get-VM -Name $VM -ErrorAction SilentlyContinue).State -notin $null, 'Off') { throw (T 'Android no se apagó: reinicie Windows y repita Instalar.cmd.' 'Android did not shut down: restart Windows and run Instalar.cmd again.') }
     # Registro VHDX pendiente si se cortó de golpe: Windows lo aplica al montar y desmontar (como actualizar.ps1).
@@ -186,6 +190,9 @@ if ($Origen -ne $Destino -and $hecho.Copiado -and -not $hecho.Launcher -and $img
       if ((Get-VHD -Path $r).Attached) { throw (T "No se pudo desmontar ${r}: reinicie Windows y repita Instalar.cmd." "Could not unmount ${r}: restart Windows and run Instalar.cmd again.") }
     }
     $soc = [regex]::Match((Get-CimInstance Win32_Processor | Select-Object -First 1).Name, 'X[0-9][A-Z0-9-]*[0-9]').Value   # chip leído en Windows (28/11, issue #9)
+    # Precompilados de esta versión (p. ej. Mesa 26 en /opt/mesa26), como actualizar.ps1: los sembrados son de la versión anterior.
+    & wsl.exe -d $DISTRO -u root -e env SD_IDIOMA=$Idioma bash "$(Ruta-Wsl $Destino)/instalador/armar.sh" --sembrar "$(Ruta-Wsl $Destino)" | Out-Host
+    if ($LASTEXITCODE) { throw (T "No se pudieron poner los precompilados nuevos (código $LASTEXITCODE). Sus datos no se tocaron: repita Instalar.cmd." "The new prebuilt files could not be set up (code $LASTEXITCODE). Your data was not touched: run Instalar.cmd again.") }
     & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 SOC_WINDOWS=$soc bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh"
     $fallo = $LASTEXITCODE; Soltar-Wsl
     if ($fallo) { throw (T "No se pudo rearmar Android (código $fallo). Sus datos no se tocaron: repita Instalar.cmd." "Android could not be rebuilt (code $fallo). Your data was not touched: run Instalar.cmd again.") }

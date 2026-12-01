@@ -118,7 +118,7 @@ siembra_haz() {
   # aquí recompilaría contra un NDK que no existe. Con el driver ya sembrado como salida "phony", ninja no tiene trabajo.
   # shortcut: no recompila el driver VA; para hacerlo en destino, borrar $VA y sembrar /opt/fase4/video/mesa26/src completo.
   [ -f $VA/build.ninja ] || printf 'build src/gallium/targets/va/libgallium_drv_video.so: phony\n' > $VA/build.ninja
-  touch /opt/.sd_sembrado
+  cp "$D/version.txt" /opt/.sd_sembrado   # la marca dice de qué versión son: otra versión vuelve a sembrar (instalación retomada)
 }
 
 # h) Armado. No pisa un android.vhdx existente (son los datos de Android) salvo SD_REHACER=1.
@@ -160,6 +160,6 @@ paso c "initrd_whpx_base" "[ -f '$INITRD' ]" initrd_haz
 paso d "$(t "vendor en $VSD" "vendor in $VSD")" "[ -d $VSD/etc ]" vendor_haz
 paso e "$(t "Bionic de la imagen en RutaA/bionic" "Bionic from the image in RutaA/bionic")" bionic_hecho bionic_haz
 paso f "NDK r27c (sysroot)" "[ -f '$NDK/android-ndk-r27c/.sd_extraido' ]" ndk_haz
-paso f "$(t "precompilados propios en /opt" "our prebuilt files in /opt")" "[ -f /opt/.sd_sembrado ]" siembra_haz
+paso f "$(t "precompilados propios en /opt" "our prebuilt files in /opt")" "cmp -s '$D/version.txt' /opt/.sd_sembrado" siembra_haz
 paso h "$(t "arranque.vhdx y android.vhdx (preparar.sh)" "arranque.vhdx and android.vhdx (preparar.sh)")" armado_hecho armado_haz
 t "Surface Dual: armado terminado" "Surface Dual: build finished"
