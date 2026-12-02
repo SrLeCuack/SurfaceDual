@@ -71,12 +71,13 @@ static partial class Bandeja
             string tag = Txt(d, "tag_name");
             if (tag == null || !Version.TryParse(tag.TrimStart('v'), out nueva) || !Version.TryParse(VersionInstalada, out actual))
             {
-                if (manual) EnUi(() => MessageBox.Show(Idioma.T("No se pudo comprobar: sin conexión.", "Could not check: no connection."), "Surface Dual", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                if (manual) Avisar(d == null ? Idioma.T("No se pudo comprobar\nNo hay conexión con GitHub. Revise su internet y vuelva a intentarlo.", "Could not check\nNo connection to GitHub. Check your internet and try again.")
+                    : Idioma.T("No se pudo comprobar\nGitHub no dio una respuesta válida (puede haber límite de consultas). Inténtelo más tarde.", "Could not check\nGitHub did not give a valid answer (it may be rate-limiting). Try again later."));
                 return;
             }
             if (nueva <= actual)
             {
-                if (manual) EnUi(() => MessageBox.Show(Idioma.T("Ya tienes la última versión (" + VersionInstalada + ").", "You already have the latest version (" + VersionInstalada + ")."), "Surface Dual", MessageBoxButtons.OK, MessageBoxIcon.Information));
+                if (manual) Avisar(Idioma.T("Todo al día\nTiene la última versión (" + VersionInstalada + ").", "Up to date\nYou have the latest version (" + VersionInstalada + ")."));
                 return;
             }
             string v = nueva.ToString(), texto = Idioma.T("Nueva versión " + v + " de Surface Dual", "New Surface Dual version " + v) + "\n" + Novedades(Txt(d, "body") ?? "") +
@@ -178,13 +179,25 @@ static partial class Bandeja
                 File.Delete(zip);   // la carpeta descomprimida queda en %TEMP% (la usa Actualizar.cmd mientras copia)
                 string cmd = Path.Combine(destino, "instalador", "Actualizar.cmd");
                 if (!File.Exists(cmd)) throw new Exception(Idioma.T("el paquete no trae instalador\\Actualizar.cmd", "the package has no instalador\\Actualizar.cmd"));
-                if (pruebaJson != null) { Console.WriteLine("PRUEBA OK sha256=" + h + " listo=" + cmd); EnUi(() => MessageBox.Show("PRUEBA: verificado y descomprimido; no se ejecuta.\n" + cmd, "Surface Dual")); return; }
-                Process.Start(new ProcessStartInfo(cmd) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(cmd) });
+                if (pruebaJson != null) { Console.WriteLine("PRUEBA OK sha256=" + h + " listo=" + cmd); Avisar("PRUEBA\nVerificado y descomprimido; no se ejecuta.\n" + cmd); return; }
+                bool admin = new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);   // con admin actualizar.ps1 no relanza: su ventana debe verse
+                // Sin la consola cruda de Actualizar.cmd: actualizar.ps1 oculto; la ventana con los pasos sale ya elevada, tras el permiso de Windows.
+                EnUi(() => { if (aviso != null) aviso.ShowBalloonTip(15000, "Surface Dual", admin ? Idioma.T("Descargado y verificado. Se abre una ventana con los pasos de la actualización.", "Downloaded and verified. A window with the update steps will open.") : Idioma.T("Descargado y verificado. Windows va a pedir permiso: pulse «Sí» para terminar de actualizar.", "Downloaded and verified. Windows will ask for permission: press \"Yes\" to finish updating."), ToolTipIcon.Info); });
+                using (var p = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass " + (admin ? "" : "-WindowStyle Hidden ") + "-File \"" + Path.Combine(Path.GetDirectoryName(cmd), "actualizar.ps1") + "\"")
+                    { UseShellExecute = false, CreateNoWindow = !admin, WorkingDirectory = Path.GetDirectoryName(cmd) }))
+                {   // el lanzador sale 0 en cuanto pide el permiso; otro código = falló antes de cambiar nada (p. ej. "no instalado")
+                    p.WaitForExit();
+                    if (p.ExitCode == 4) { try { Directory.Delete(dir, true); } catch (Exception) { } Avisar(Idioma.T("Actualización cancelada\nNo se dio el permiso de Windows y no se cambió nada. Puede actualizar cuando quiera desde el menú del icono.", "Update cancelled\nPermission was not given and nothing was changed. You can update whenever you like from the icon menu.")); return; }
+                    if (p.ExitCode != 0) throw new Exception("actualizar.ps1 terminó con código " + p.ExitCode + " (ejecute " + cmd + " a mano para ver el motivo)");
+                }
             }
             catch (Exception ex)
             {
                 try { Directory.Delete(dir, true); } catch (Exception) { }
-                EnUi(() => MessageBox.Show(Idioma.T("No se pudo actualizar (" + ex.Message + "). No se cambió nada.", "Could not update (" + ex.Message + "). Nothing was changed."), "Surface Dual", MessageBoxButtons.OK, MessageBoxIcon.Error));
+                string det = Path.Combine(Path.GetTempPath(), "surfacedual_error_" + Guid.NewGuid().ToString("N") + ".txt");
+                try { File.WriteAllText(det, DateTime.Now.ToString("o") + " actualizar: " + ex + "\r\n"); } catch (Exception) { det = null; }
+                Avisar(Idioma.T("No se pudo terminar la actualización\nSus apps y datos de Android no se tocan. Repita la actualización más tarde; si sigue igual, pulse «Ver detalles» y envíenos ese archivo.",
+                    "Could not finish the update\nYour Android apps and data are untouched. Try again later; if it keeps happening, press \"See details\" and send us that file."), det);
             }
             finally { actualizando = 0; }
         }) { IsBackground = true }.Start();

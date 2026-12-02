@@ -4,6 +4,7 @@
 # Fuente aparte de /opt/mesa (gráficos): copia del árbol con sus parches + uno propio (pantalla VA sin DRM).
 #   wsl -u root -e bash /mnt/c/SurfaceDual/RutaA/fase4/video/compilar_android.sh
 set -e
+. "$(dirname "$(readlink -f "$0")")/../paso.sh"; set -o pipefail
 H=$(cd "$(dirname "$0")" && pwd); S=$(cd "$H/../../.." && pwd)
 NDKT=$S/herramientas/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64; SYS=$NDKT/sysroot; RD=$NDKT/lib/clang/18
 O=/opt/fase4/video; I=$O/inst; mkdir -p $O/src $I
@@ -35,20 +36,20 @@ if [ ! -f $I/lib/libdrm.a ]; then
   rm -rf $O/b-drm; meson setup $O/b-drm /opt/mesa/src/subprojects/libdrm-2.4.123 --cross-file $O/cruz.txt --prefix=$I --libdir=lib \
     -Ddefault_library=static -Dbuildtype=release -Dintel=disabled -Dradeon=disabled -Damdgpu=disabled -Dnouveau=disabled \
     -Dvmwgfx=disabled -Domap=disabled -Dexynos=disabled -Dfreedreno=disabled -Dtegra=disabled -Dvc4=disabled -Detnaviv=disabled \
-    -Dcairo-tests=disabled -Dman-pages=disabled -Dvalgrind=disabled -Dtests=false -Dinstall-test-programs=false >/dev/null
-  ninja -C $O/b-drm install >/dev/null
+    -Dcairo-tests=disabled -Dman-pages=disabled -Dvalgrind=disabled -Dtests=false -Dinstall-test-programs=false
+  ninja -C $O/b-drm install
 fi
 if [ ! -f $I/lib/libva.a ]; then
-  [ -d $O/src/libva ] || { mkdir -p $O/src/libva; curl -fsSL https://github.com/intel/libva/archive/refs/tags/2.22.0.tar.gz | tar xz --strip-components=1 -C $O/src/libva; }
+  sd_hay $O/src/libva || sd_bajar https://github.com/intel/libva/archive/refs/tags/2.22.0.tar.gz $O/src/libva --strip-components=1
   rm -rf $O/b-va; meson setup $O/b-va $O/src/libva --cross-file $O/cruz.txt --prefix=$I --libdir=lib -Ddefault_library=static \
     -Dbuildtype=release -Ddisable_drm=false -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no -Dwith_win32=no -Denable_docs=false \
-    -Ddriverdir=/vendor/lib64/wsl/dri >/dev/null
-  ninja -C $O/b-va install >/dev/null
+    -Ddriverdir=/vendor/lib64/wsl/dri
+  ninja -C $O/b-va install
 fi
 
 # FFmpeg: solo lo que usa el códec (decodificadores + VA-API) y la prueba (mov/matroska + file).
 if [ ! -f $I/lib/libavcodec.a ]; then
-  [ -d $O/src/ffmpeg ] || { mkdir -p $O/src/ffmpeg; curl -fsSL https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz | tar xJ --strip-components=1 -C $O/src/ffmpeg; }
+  sd_hay $O/src/ffmpeg || sd_bajar https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz $O/src/ffmpeg --strip-components=1
   rm -rf $O/b-ff; mkdir -p $O/b-ff; cd $O/b-ff
   $O/src/ffmpeg/configure --prefix=$I --target-os=android --arch=aarch64 --enable-cross-compile --cc="$CC" --cxx="${CC/clang/clang++}" \
     --ld="$CC -fuse-ld=lld -rtlib=compiler-rt --unwindlib=none" --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip \

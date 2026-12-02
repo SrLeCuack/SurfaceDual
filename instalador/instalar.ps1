@@ -193,7 +193,7 @@ if ($Origen -ne $Destino -and $hecho.Copiado -and -not $hecho.Launcher -and $img
     # Precompilados de esta versión (p. ej. Mesa 26 en /opt/mesa26), como actualizar.ps1: los sembrados son de la versión anterior.
     & wsl.exe -d $DISTRO -u root -e env SD_IDIOMA=$Idioma bash "$(Ruta-Wsl $Destino)/instalador/armar.sh" --sembrar "$(Ruta-Wsl $Destino)" | Out-Host
     if ($LASTEXITCODE) { throw (T "No se pudieron poner los precompilados nuevos (código $LASTEXITCODE). Sus datos no se tocaron: repita Instalar.cmd." "The new prebuilt files could not be set up (code $LASTEXITCODE). Your data was not touched: run Instalar.cmd again.") }
-    & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 SOC_WINDOWS=$soc bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh"
+    & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 SOC_WINDOWS=$soc SD_LOGS="$(Ruta-Wsl $Destino)/instalador/registros" bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh"
     $fallo = $LASTEXITCODE; Soltar-Wsl
     if ($fallo) { throw (T "No se pudo rearmar Android (código $fallo). Sus datos no se tocaron: repita Instalar.cmd." "Android could not be rebuilt (code $fallo). Your data was not touched: run Instalar.cmd again.") }
     Copy-Item (Join-Path $Destino 'instalador\imagen.txt') (Join-Path $Destino 'instalador\imagen_instalada.txt')
@@ -217,7 +217,12 @@ if (-not (Test-Path (Join-Path $f4 'android.vhdx')) -or $Simular) {
     $r = Ruta-Wsl $Destino
     $soc = [regex]::Match((Get-CimInstance Win32_Processor | Select-Object -First 1).Name, 'X[0-9][A-Z0-9-]*[0-9]').Value   # armar.sh lo hereda hasta preparar.sh (28/11, issue #9)
     & wsl.exe -d $DISTRO -u root -e env SD_LICENCIA_GOOGLE=ACEPTO SD_IDIOMA=$Idioma SOC_WINDOWS=$soc bash "$r/instalador/armar.sh" $r
-    if ($LASTEXITCODE) { throw (T 'El armado de Android falló (el motivo está en las líneas de arriba). Repita Instalar.cmd: sigue donde se quedó.' 'Building Android failed (the reason is in the lines above). Run Instalar.cmd again: it continues where it stopped.') }
+    if ($LASTEXITCODE) {
+      $cod = $LASTEXITCODE
+      $reg = Join-Path $Destino 'instalador\armado.log'   # el motivo real: las últimas líneas del registro (issue #12: antes decía "arriba" y no estaba)
+      if (Test-Path $reg) { Di (T '  Últimas líneas del registro del armado:' '  Last lines of the build log:') Yellow; Get-Content $reg -Tail 25 -Encoding UTF8 | ForEach-Object { Di "    $_" Yellow } }
+      throw (T "El armado de Android falló (código $cod). El motivo son las últimas líneas de arriba; el registro completo está en $reg. Repita Instalar.cmd (sigue donde se quedó) o ejecute Diagnostico.cmd y adjunte el .zip al reporte." "Building Android failed (code $cod). The reason is the last lines above; the full log is in $reg. Run Instalar.cmd again (it continues where it stopped) or run Diagnostico.cmd and attach the .zip to the report.")
+    }
     Soltar-Wsl
     # Recibo de la versión de Android armada: el actualizador solo rearma cuando cambia (actualizar.ps1).
     Copy-Item (Join-Path $Destino 'instalador\imagen.txt') (Join-Path $Destino 'instalador\imagen_instalada.txt') -ErrorAction SilentlyContinue
@@ -284,6 +289,9 @@ if (-not $hecho.Launcher) {
             }
           }
         }
+        # Fallo gráfico (issue #11): SurfaceFlinger se aborta y reinicia sin parar (EGLConfig); adb conecta pero Android nunca "termina de arrancar". Se mira 5 veces durante 5 s.
+        if (-not $listo) { $gpu = $false; for ($k = 0; $k -lt 5 -and -not $gpu; $k++) { $gpu = "$(& $adb -s $d shell getprop init.svc.surfaceflinger 2>$null)".Trim() -eq 'restarting'; if (-not $gpu) { Start-Sleep 1 } }
+          if ($gpu) { throw (T 'Esta tarjeta gráfica aún no es compatible: la pantalla de Android se reinicia sin parar. No es un problema de memoria ni de su equipo. Abra instalador\Diagnostico.cmd con Android encendido y mande el .zip: así se puede añadir su modelo.' 'This graphics card is not supported yet: the Android display keeps restarting. It is not a memory problem or a fault in your PC. Run instalador\Diagnostico.cmd with Android on and send the .zip so your model can be added.') } }
         if (-not $listo) { throw (T 'Android no terminó de arrancar en 5 minutos. Cierre otros programas y máquinas virtuales (Docker, Cowork de Claude) y repita Instalar.cmd; si sigue igual, abra instalador\Diagnostico.cmd con Android encendido y mande el .zip (incluye el registro de Android).' 'Android did not finish starting in 5 minutes. Close other programs and virtual machines (Docker, Claude Cowork) and run Instalar.cmd again; if it is still the same, open instalador\Diagnostico.cmd with Android on and send the .zip (it includes the Android log).') }
         & $adb -s $d install -r (Join-Path $Destino 'launcher\build\SurfaceDualLauncher.apk'); if ($LASTEXITCODE) { throw (T 'No se pudo instalar la pantalla de inicio.' 'The home screen could not be installed.') }
         & $adb -s $d shell cmd package set-home-activity com.surfacedual.launcher/.Inicio; if ($LASTEXITCODE) { throw (T 'No se pudo poner la pantalla de inicio.' 'The home screen could not be set.') }

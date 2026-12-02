@@ -14,3 +14,4 @@ cd "$(dirname "$0")"; F='C:\Windows\Microsoft.NET\FrameworkArm64\v4.0.30319'; W=
 # Sensores: como la cámara con -main:HvSensores -out:HvSensores.exe HvSensores.cs HvPuente.cs.
 # Cámara: igual que el audio con -unsafe -target:exe -main:HvCamara -out:HvCamara.exe HvCamara.cs HvPuente.cs, más
 #   -r: System.Runtime, System.Runtime.WindowsRuntime, System.Runtime.InteropServices.WindowsRuntime y Windows.winmd.
+# Carpetas: como el audio con -main:HvCarpetas -out:HvCarpetas.exe HvCarpetas.cs HvPuente.cs (-unsafe -target:exe; mscorlib, System, System.Core).

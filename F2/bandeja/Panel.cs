@@ -42,16 +42,18 @@ static partial class Bandeja
     }
     static void CambiarMemoria(bool mas, IWin32Window dueno)
     {
-        if (mas && MessageBox.Show(dueno, Idioma.T(
-                "Para darle 6 GB a Android, cierre por completo sus programas de Windows (navegador, Claude, Office…) mientras use Android. Con 16 GB, si la memoria se llena pueden salir pantallas azules.\n\n¿Dar 6 GB a Android?",
-                "To give Android 6 GB, fully close your Windows programs (browser, Claude, Office…) while you use Android. With 16 GB, if memory fills up you may get blue screens.\n\nGive Android 6 GB?"),
-                "Surface Dual", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-        Microsoft.Win32.Registry.SetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "MemoriaVmGB", mas ? 6 : 4);
-        // La memoria de Android se fija al encenderlo (GPU-P: sin memoria dinámica): se aplica la próxima vez que arranque.
-        if (Estado() != EstadoAndroid.Apagado && MessageBox.Show(dueno, Idioma.T(
-                "Se aplica al volver a encender Android. ¿Apagar Android ahora para aplicarlo?",
-                "It applies the next time Android starts. Shut down Android now to apply it?"),
-                "Surface Dual", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) Apagar();
+        Action aplicar = () =>
+        {
+            Microsoft.Win32.Registry.SetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "MemoriaVmGB", mas ? 6 : 4);
+            // La memoria de Android se fija al encenderlo (GPU-P: sin memoria dinámica): se aplica la próxima vez que arranque.
+            if (Estado() != EstadoAndroid.Apagado)
+                Pregunta.Mostrar("Surface Dual", Idioma.T("Se aplica al volver a encender Android\n¿Apagar Android ahora para aplicarlo?", "It applies the next time Android starts\nShut down Android now to apply it?"),
+                    Idioma.T("Apagar ahora", "Shut down now"), Idioma.T("Más tarde", "Later"), (si, _) => { if (si) Apagar(); }, true, true, true);
+        };
+        if (!mas) { aplicar(); return; }
+        Pregunta.Mostrar("Surface Dual", Idioma.T("¿Dar 6 GB a Android?\nCierre por completo los programas pesados de Windows (navegador, Office…) mientras use Android. Con 16 GB, si la memoria se llena, Windows puede cerrarse con una pantalla azul.",
+            "Give Android 6 GB?\nFully close heavy Windows programs (browser, Office…) while you use Android. With 16 GB, if memory fills up Windows may stop with a blue screen."),
+            Idioma.T("Dar 6 GB", "Give 6 GB"), Idioma.T("Cancelar", "Cancel"), (si, _) => { if (si) aplicar(); }, true, true, true);
     }
     static bool AutoApagar
     {

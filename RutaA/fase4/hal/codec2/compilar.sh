@@ -4,12 +4,13 @@
 # A diferencia de los otros HAL (NDK + libc++ estático), enlaza clases C++ del vendor (libcodec2_vndk, libcodec2_aidl_V2,
 # libstagefright_foundation): se compila con el ABI de libc++ de la plataforma (std::__1, no std::__ndk1) y su libc++.so.
 set -e
+. "$(dirname "$(readlink -f "$0")")/../../paso.sh"
 H=$(cd "$(dirname "$0")" && pwd); S=$(cd "$H/../../../.." && pwd)
 NDKT=$S/herramientas/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64; SYS=$NDKT/sysroot; RD=$NDKT/lib/clang/18
 O=/opt/fase4/hal/codec2; A=/opt/fase4/aosp; V=/root/vsd/src/lib64; VI=/opt/fase4/video/inst; mkdir -p $O/abi
 # Fuentes de AOSP android17-release (solo cabeceras + SimpleC2Component copiado en base/).
 B=https://android.googlesource.com/platform
-traer() { [ -d $A/$2 ] || { mkdir -p $A/$2; curl -fsSL "$B/$1/+archive/refs/heads/android17-release/$3.tar.gz" | tar xz -C $A/$2; }; }
+traer() { sd_hay $A/$2 || sd_bajar "$B/$1/+archive/refs/heads/android17-release/$3.tar.gz" $A/$2; }
 traer frameworks/av av/codec2 media/codec2
 traer frameworks/av av/foundation media/module/foundation
 traer system/core core/libutils libutils

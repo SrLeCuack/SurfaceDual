@@ -161,12 +161,18 @@ class VisorVM : Form
     Socket entrada;
     readonly System.Collections.Generic.Dictionary<int, int> dedos = new System.Collections.Generic.Dictionary<int, int>();   // puntero -> ranura
     readonly byte[] toque = new byte[24];
+    readonly System.Collections.Generic.HashSet<int> fueraDedos = new System.Collections.Generic.HashSet<int>();   // dedos nacidos en una banda negra
 
     void EnviarToque(uint tipo, int dedo, Point c, int tecla = -1, uint presion = 0)
     {
         Tocado();
         var d = Destino();
         if (tecla < 0 && (d.Width <= 0 || d.Height <= 0 || ancho <= 0)) return;
+        if (tecla < 0 && tipo <= 2)   // un toque que empieza en las bandas negras (monitor 16:9) no debe pulsar el borde de Android: se ignora hasta soltar
+        {
+            if (tipo == 0 && !d.Contains(c)) fueraDedos.Add(dedo);
+            if (fueraDedos.Contains(dedo)) { if (tipo == 2) fueraDedos.Remove(dedo); return; }
+        }
         int x = tecla >= 0 ? tecla : Math.Max(0, Math.Min(ancho - 1, (int)((c.X - d.X) * (long)ancho / d.Width)));
         int y = tecla >= 0 ? 0 : Math.Max(0, Math.Min(alto - 1, (int)((c.Y - d.Y) * (long)alto / d.Height)));
         BitConverter.GetBytes(0x51544453u).CopyTo(toque, 0); BitConverter.GetBytes(tipo).CopyTo(toque, 4);
@@ -278,6 +284,8 @@ class VisorVM : Form
         EnviarToque(4u, estado, PointToClient(p.puntero.pixel), -1, presion | (uint)(tx + 90) << 16 | (uint)(ty + 90) << 24);
     }
 
+    // Reposo de Windows: PowerModeChanged.Suspend ya manda EnPausa -> HiloVm -> QuietarCarpetas (pide soltar las carpetas y espera) al instante; un gancho aparte
+    // duplicaba la petición y creaba carreras (Codex/Gemini, F7/plan/premium_final_*). Modern Standby y un Suspend-VM externo: sin garantía, pendiente de hardware.
     protected override void WndProc(ref Message m)
     {
         const int WM_POINTERUPDATE = 0x0245, WM_POINTERDOWN = 0x0246, WM_POINTERUP = 0x0247;
@@ -891,12 +899,21 @@ class VisorVM : Form
         return new Rectangle((ClientSize.Width - dw) / 2, (ClientSize.Height - dh) / 2, dw, dh);
     }
 
+    // La tarjeta gráfica no pudo iniciarse: frase humana para el usuario y el detalle técnico al registro (no al diálogo).
+    static void ErrorPantalla(Exception ex)
+    {
+        try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_tiempos.log"), DateTime.Now.ToString("o") + " error_pantalla " + ex + "\r\n"); } catch { }
+        MessageBox.Show(Idioma.T("No se pudo iniciar la pantalla de Android: la tarjeta gráfica no respondió.\n\nReinicie la Surface y vuelva a intentarlo. Si sigue igual, ejecute Diagnostico.cmd y envíe el archivo que crea.",
+            "Android's screen could not start: the graphics card did not respond.\n\nRestart the Surface and try again. If it keeps happening, run Diagnostico.cmd and send the file it creates."),
+            "Surface Dual", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
         var paso = Stopwatch.StartNew(); var pasos = new System.Text.StringBuilder();
         try { pantalla = new D3D(Handle); }
-        catch (Exception ex) { MessageBox.Show(ex.Message, "D3D11"); BeginInvoke((Action)Close); return; }
+        catch (Exception ex) { ErrorPantalla(ex); BeginInvoke((Action)Close); return; }
         hiloRender = new Thread(BucleRender) { IsBackground = true, Name = "render" }; hiloRender.Start();
         pasos.AppendFormat(" d3d={0}", paso.ElapsedMilliseconds); paso.Restart();
         ApagarGestosWindows();
@@ -1209,6 +1226,31 @@ class VisorVM : Form
         var e = new Estrangular { version = 1, control = si ? 1u : 0u, estado = si ? 1u : 0u };
         try { SetProcessInformation(Process.GetCurrentProcess().Handle, 4 /* ProcessPowerThrottling */, ref e, Marshal.SizeOf(e)); } catch (Exception) { }
     }
+    // Antes de pausar: HvCarpetas pide a sdcarpetas soltar las carpetas de Windows (espera a que un escaneo de MediaProvider termine, hasta 190 s). Con el 9P en uso, la pausa
+    // lo corta y el escaneo borra filas de MediaStore. Sin HvCarpetas no hay nada que esperar; una orden de reanudar cancela la espera.
+    volatile bool esperaAvisada;   // el aviso de espera sale una vez por ciclo de pausa (no en cada reintento) y solo con el Visor oculto
+    void ReintentarPausa() { System.Threading.Tasks.Task.Delay(60000).ContinueWith(t => { if (!visible.WaitOne(0) || pausada) estadosVm.Add(9); }); }   // el Visor sigue oculto: otro intento
+    bool QuietarCarpetas()
+    {
+        // Una conexión por petición a la tubería de HvCarpetas: la respuesta (un byte 1) va atada a ella y desistir es cerrarla (HvCarpetas.cs, HiloQuieto).
+        if (!System.IO.File.Exists(@"\\.\pipe\SurfaceDualCarpetas")) return true;   // sin HvCarpetas no hay nada que soltar
+        System.IO.Pipes.NamedPipeClientStream tuberia = null;
+        try { tuberia = new System.IO.Pipes.NamedPipeClientStream(".", "SurfaceDualCarpetas", System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous); tuberia.Connect(5000); }
+        catch (Exception) { if (tuberia != null) tuberia.Dispose(); ReintentarPausa(); return false; }   // ocupada con otra petición: se reintenta
+        using (tuberia)
+        {
+            var lectura = tuberia.ReadAsync(new byte[1], 0, 1);
+            for (int i = 0; i < 1950; i++)
+            {
+                if (lectura.Wait(100)) { esperaAvisada = false; if (lectura.Result == 1) return true; break; }   // 0 = HvCarpetas cerró sin autorizar: otro intento
+                if (i == 30 && congelar) Congelar(false);   // a los 3 s sin soltar: Windows no sigue congelado durante el escaneo (la VM sigue viva hasta que acabe); descongelar es idempotente
+                if (i == 50 && !esperaAvisada && !visible.WaitOne(0) && (esperaAvisada = true)) new Thread(() => MessageBoxTimeoutW(IntPtr.Zero, Idioma.T("Android se pausará en cuanto terminen de guardarse los archivos de las carpetas compartidas (puede tardar unos minutos). Windows ya puede usarse.", "Android will pause as soon as the shared-folder files finish saving (it may take a few minutes). Windows can be used now."), "Surface Dual", 64 | 0x40000, 0, 15000)) { IsBackground = true }.Start();   // a los 5 s: que no parezca colgado
+                if (estadosVm.Count > 0) { esperaAvisada = false; return false; }   // al salir, el using cierra la tubería = desiste
+            }
+        }
+        ReintentarPausa();
+        return false;
+    }
     // Pausar (9) y reanudar (2) en orden de llegada, fuera del hilo de la interfaz (Msvm_ComputerSystem.RequestStateChange).
     void HiloVm()
     {
@@ -1226,6 +1268,7 @@ class VisorVM : Form
                 // Solo con Android a la vista: Avisos.cs reanuda la VM cada 15 min con Windows delante (Gemini).
                 if (estado == 2) EcoPropio(false);   // antes de reanudar: el Visor a pleno rendimiento
                 if (estado == 2 && congelar && visible.WaitOne(0)) Congelar(true);   // primero congelar y limpiar Windows, después reanudar Android
+                if (estado == 9 && !QuietarCarpetas()) { if (congelar) Congelar(false); continue; }   /* sin pausa tras 190 s: Windows no se queda congelado (Codex/Gemini) */   // reanudar pedido, o carpetas en uso 190 s: no se pausa (se reintenta)
                 if (estado == 9) { vmActiva.Reset(); vmPausada.Set(); MusicaCompartida.Quitar(); }   // antes de pausar: nadie reintenta contra la VM congelada; sus botones no responderían
                 var p = vm.GetMethodParameters("RequestStateChange");
                 p["RequestedState"] = estado;
@@ -1587,7 +1630,7 @@ class VisorVM : Form
                 if (!terminar && !IsDisposed)
                     Invoke((Action)(() =>
                     {
-                        MessageBox.Show((ex.InnerException ?? ex).Message, "VisorVM - D3D11");
+                        ErrorPantalla(ex.InnerException ?? ex);
                         Close();
                     }));
             }
@@ -1698,10 +1741,10 @@ class VisorVM : Form
 // queda en 95 % hasta el primer cuadro real. Solo vive durante el arranque.
 sealed class Arranque : Control
 {
-    static readonly string[] frases = { Idioma.T("Despertando al robot…", "Waking up the robot…"), Idioma.T("Preparando la casa…", "Getting the house ready…"),
-        Idioma.T("Peleando por la RAM…", "Fighting for RAM…"), Idioma.T("Calentando la tarjeta gráfica…", "Warming up the graphics card…"),
-        Idioma.T("Acomodando tus apps…", "Arranging your apps…"), Idioma.T("Poniendo la mesa…", "Setting the table…"), Idioma.T("Casi listo…", "Almost ready…") };
-    readonly Stopwatch reloj = Stopwatch.StartNew();
+    static readonly string[] frases = { Idioma.T("Iniciando Android…", "Starting Android…"), Idioma.T("Preparando el sistema…", "Preparing the system…"),
+        Idioma.T("Reservando memoria…", "Reserving memory…"), Idioma.T("Iniciando la pantalla…", "Starting the display…"),
+        Idioma.T("Cargando tus apps…", "Loading your apps…"), Idioma.T("Casi listo…", "Almost ready…") };
+    readonly Stopwatch reloj = Stopwatch.StartNew(); int tics;
     readonly System.Windows.Forms.Timer animacion = new System.Windows.Forms.Timer { Interval = 100 };   // la barra avanza ~1 px cada 100 ms
     readonly int esperadoMs = (Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "ArranqueMs", 36000) as int?) ?? 36000;
     static readonly Color acento = Color.FromArgb(0x4C, 0xC2, 0xFF), verde = Color.FromArgb(0x3D, 0xDC, 0x84);
@@ -1711,7 +1754,11 @@ sealed class Arranque : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
         BackColor = Color.Black;
         // Solo cambian la barra y la frase (de cy+15u a ~cy+20u): repintar la pantalla entera gastaba ~58 % de un núcleo
-        animacion.Tick += (s, e) => { float u = Math.Min(Width, Height) / 100f; Invalidate(Rectangle.Ceiling(new RectangleF(Width / 2f - 25 * u, Height * 0.42f + 14 * u, 50 * u, 8 * u))); };
+        animacion.Tick += (s, e) =>
+        {
+            float u = Math.Min(Width, Height) / 100f; Invalidate(Rectangle.Ceiling(new RectangleF(Width / 2f - 25 * u, Height * 0.42f + 14 * u, 50 * u, 8 * u)));
+            if (++tics % 10 == 0) Invalidate(Rectangle.Ceiling(new RectangleF(0, Height - 8 * u, Width, 8 * u)));   // la cuenta atrás de la nota, una vez por segundo
+        };
         animacion.Start();
     }
 
@@ -1766,9 +1813,12 @@ sealed class Arranque : Control
         using (var centro = new StringFormat { Alignment = StringAlignment.Center })
         {
             g.DrawString("Surface Dual", titulo, blanco, cx, cy + 10.5f * u, centro);
-            g.DrawString(frases[(int)(reloj.ElapsedMilliseconds / 2500) % frases.Length], texto, gris, cx, cy + 17.5f * u, centro);
-            g.DrawString(Idioma.T("El primer encendido tarda unos 30 segundos; después, cambiar entre Windows y Android es instantáneo.",
-                "The first start takes about 30 seconds; after that, switching between Windows and Android is instant."),
+            long ms = reloj.ElapsedMilliseconds; int resta = (esperadoMs - (int)ms + 999) / 1000;   // cuenta atrás con lo que tardó el último arranque
+            bool largo = ms > esperadoMs * 1.5 + 10000;   // mucho más de lo normal: no seguir con el progreso ni con "casi listo"
+            g.DrawString(largo ? Idioma.T("Está tardando más de lo normal…", "Taking longer than usual…") : frases[Math.Min(frases.Length - 1, (int)(ms * (frases.Length - 1) / Math.Max(5000, esperadoMs)))], texto, gris, cx, cy + 17.5f * u, centro);
+            g.DrawString(largo ? Idioma.T("Si no aparece, pulse el icono de Surface Dual junto al reloj, elija «Apagar Android» y vuelva a intentarlo.", "If it does not appear, click the Surface Dual icon next to the clock, choose \"Shut down Android\" and try again.")
+                : resta > 0 ? Idioma.T("Quedan unos " + resta + " s. Después, cambiar entre Windows y Android es instantáneo.", "About " + resta + " s left. After that, switching between Windows and Android is instant.")
+                : Idioma.T("Ya casi está.", "Almost there."),
                 nota, gris, cx, Height - 6 * u, centro);
         }
     }

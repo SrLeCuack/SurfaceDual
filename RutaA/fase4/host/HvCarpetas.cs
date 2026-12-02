@@ -197,7 +197,9 @@ static class HvCarpetas
                     enCurso[tag] = hecho;
                     ThreadPool.QueueUserWorkItem(_ =>
                     {
+                        // La sesión se cae (pausa de la VM) con una petición en curso: Enviar() lanza SocketException; sin esto el proceso entero moría (medido 1/12).
                         try { Atender(tipo, tag, m); }
+                        catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException) { }
                         finally { ManualResetEventSlim h; enCurso.TryRemove(tag, out h); hecho.Set(); cupo.Release(); }
                     });
                 }
@@ -501,6 +503,9 @@ static class HvCarpetas
     static readonly ConcurrentDictionary<string, DateTime> propios = new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> pendientes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     static Timer espera; static volatile Socket avisos;
+    static readonly HashSet<string> cobertura = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // recursos enteros que cubren lo colapsado de enVuelo; no se confirman, solo Reponer los suelta
+    static readonly List<string> enVuelo = new List<string>();   // enviados y sin 'k' del invitado: si la sesión se cae vuelven a la cola
+    static readonly object turno = new object();   // un solo Avisar() a la vez
     static void Propio(string p) { var d = Path.GetDirectoryName(p); if (d != null) propios[d] = DateTime.UtcNow; }
 
     static void Vigilar()
@@ -526,19 +531,123 @@ static class HvCarpetas
         DateTime t; if (propios.TryGetValue(dir, out t) && DateTime.UtcNow - t < TimeSpan.FromSeconds(5)) return;   // lo hizo Android
         if (ruta.Substring(raiz.Length).Split('\\').Any(Ruido)) return;
         foreach (var f in Fuera) if (ruta.StartsWith(f + "\\", StringComparison.OrdinalIgnoreCase) || string.Equals(ruta, f, StringComparison.OrdinalIgnoreCase)) return;
-        lock (pendientes) pendientes.Add(nombre + dir.Substring(raiz.Length).Replace('\\', '/'));
+        lock (pendientes)
+        {
+            pendientes.Add(nombre + dir.Substring(raiz.Length).Replace('\\', '/'));
+            // shortcut: con la VM en pausa la cola no tiene tope natural; pasado el límite se queda solo con los recursos (hasta 5), como el desborde.
+            if (pendientes.Count >= 256) { var r = pendientes.Select(a => a.Split('/')[0]).Distinct().ToList(); pendientes.Clear(); foreach (var x in r) pendientes.Add(x); }
+        }
         espera.Change(2000, Timeout.Infinite);   // 2 s sin cambios: un solo aviso por tanda
     }
 
     static void Avisar()
     {
-        string[] l; lock (pendientes) { l = pendientes.ToArray(); pendientes.Clear(); }
-        foreach (var k in propios.Keys.ToArray()) { DateTime t; if (propios.TryGetValue(k, out t) && DateTime.UtcNow - t > TimeSpan.FromSeconds(10)) propios.TryRemove(k, out t); }
-        // Solo las carpetas más altas (escanear una incluye sus subcarpetas); demasiadas: el recurso entero.
-        var sel = l.Where(a => !l.Any(b => b != a && a.StartsWith(b + "/", StringComparison.OrdinalIgnoreCase))).ToList();
-        if (sel.Count > 32) sel = sel.Select(a => a.Split('/')[0]).Distinct().ToList();
-        var s = avisos; if (s == null || sel.Count == 0) return;
-        try { var b = Encoding.UTF8.GetBytes(string.Join("\n", sel) + "\n"); lock (s) s.Send(b); } catch (Exception) { }
+        lock (turno)
+        {
+            // Sin sesión (VM en pausa: Hyper-V corta el hv_sock) la cola se queda y sale al reconectar; si el envío falla, vuelve a la cola.
+            var s = avisos; if (s == null) return;
+            string[] l; lock (pendientes) { l = pendientes.ToArray(); pendientes.Clear(); }   // se vacía antes de enviar: un cambio que llegue durante el envío queda en la cola
+            foreach (var k in propios.Keys.ToArray()) { DateTime t; if (propios.TryGetValue(k, out t) && DateTime.UtcNow - t > TimeSpan.FromSeconds(10)) propios.TryRemove(k, out t); }
+            // Solo las carpetas más altas (escanear una incluye sus subcarpetas); demasiadas: el recurso entero.
+            var sel = l.Where(a => !l.Any(b => b != a && a.StartsWith(b + "/", StringComparison.OrdinalIgnoreCase))).ToList();
+            if (sel.Count > 32) sel = sel.Select(a => a.Split('/')[0]).Distinct().ToList();
+            if (sel.Count == 0) return;
+            lock (enVuelo)
+            {
+                enVuelo.AddRange(sel);
+                // shortcut: un invitado que no confirma (versión vieja) llenaría la lista; con 512 se colapsa a recursos enteros, como la cola.
+                if (enVuelo.Count > 512) { foreach (var a in enVuelo) cobertura.Add(a.Split('/')[0]); enVuelo.Clear(); }
+            }
+            // La línea vacía del principio aísla un trozo suelto de un envío anterior que se quedó a medias (Send con plazo agotado).
+            try { s.Send(Encoding.UTF8.GetBytes("\n" + string.Join("\n", sel) + "\n")); }
+            catch (Exception)
+            {
+                lock (enVuelo) foreach (var a in sel) enVuelo.Remove(a);
+                lock (pendientes) foreach (var a in l) pendientes.Add(a);
+                if (avisos == s) espera.Change(5000, Timeout.Infinite);   // la sesión sigue: reintento; si no, Reponer y la conexión nueva lo hacen
+            }
+        }
+    }
+
+    // ---------- Quietar antes de pausar la VM ----------
+    // VisorVM (HiloVm) y pausar.ps1 abren la tubería \\.\pipe\SurfaceDualCarpetas justo antes de Suspend-VM y esperan en ella un byte. Una pausa con el 9P en uso hace que un escaneo de MediaProvider
+    // vea E/S erronea en lo ya recorrido y borre sus filas (medido 1/12: 4 758). Aqui se pide a sdcarpetas soltar las carpetas ("!pausa"): contesta SIEMPRE "!ok" (soltadas, o sin nada montado) o
+    // "!ocupado" (alguien las tiene abiertas: se reintenta). Se escribe el byte 1 con "!ok" o sin invitado conectado. Un invitado que calla NO autoriza la pausa (Codex/Gemini): se sigue esperando hasta los
+    // 190 s y el que pide NO pausa (borraria filas); reintenta mas tarde. Un invitado anterior a este protocolo no pausa hasta rearmar Android: host e invitado van juntos.
+    // Cada peticion es una conexion: la respuesta va atada a ella (nada de eventos globales con respuestas tardias de otra peticion) y el que desiste cierra su extremo. Una peticion a la vez.
+    const string TuberiaQuietar = "SurfaceDualCarpetas";
+    static readonly AutoResetEvent okPausa = new AutoResetEvent(false), ocupadoPausa = new AutoResetEvent(false);
+    static volatile bool quieto;   // sdcarpetas soltó las carpetas: la sesion que acabe ahora es la pausa (sin la espera de 60 s de "Android cerro enseguida")
+    static volatile Socket sesionP;
+    static readonly object cerrojo = new object();   // protege conectando y retieneHasta: o se autoriza la pausa o se empieza a conectar, no las dos
+    static bool conectando;   // P/N en camino: aun sin 'avisos', pero el invitado puede montar de un momento a otro
+    static DateTime retieneHasta;   // autorizada la pausa sin sesion: no se conecta durante 30 s (VmActiva se apaga antes de suspender, no sirve de señal)
+    static volatile int cortes;   // sesiones 9P terminadas (la pausa corta el hv_sock)
+    static System.IO.Pipes.NamedPipeServerStream NuevaTuberia() { return new System.IO.Pipes.NamedPipeServerStream(TuberiaQuietar, System.IO.Pipes.PipeDirection.InOut, 2, System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous); }
+    static volatile Socket okDe;   // sesión de la que llegó el último "!ok": HiloQuieto solo lo acepta si es la misma a la que preguntó
+    static void HiloQuieto()
+    {
+        System.IO.Pipes.NamedPipeServerStream siguiente = null;   // siempre hay una instancia a la escucha: no hay hueco en el que un cliente crea que "no hay HvCarpetas"
+        for (;;)
+        {
+            System.IO.Pipes.NamedPipeServerStream tuberia;
+            try { tuberia = siguiente ?? NuevaTuberia(); siguiente = null; } catch (Exception) { Thread.Sleep(500); continue; }
+            using (tuberia)
+            {
+                try { tuberia.WaitForConnection(); siguiente = NuevaTuberia(); } catch (Exception) { Thread.Sleep(500); continue; }
+                var desiste = tuberia.ReadAsync(new byte[1], 0, 1);   // el que pide cierra su extremo = desiste
+                var fin = DateTime.UtcNow.AddSeconds(190);
+                bool listo = false;
+                while (!desiste.IsCompleted && DateTime.UtcNow < fin)
+                {
+                    var s = avisos;
+                    if (s == null) { lock (cerrojo) if (avisos == null && !conectando) { retieneHasta = DateTime.UtcNow.AddSeconds(30); listo = true; } if (listo) break; Thread.Sleep(200); continue; }
+                    okPausa.Reset(); ocupadoPausa.Reset();
+                    try { lock (turno) s.Send(Encoding.UTF8.GetBytes("\n!pausa\n")); } catch (Exception) { Thread.Sleep(500); continue; }   // la sesion cae: se vuelve a mirar avisos
+                    int w = WaitHandle.WaitAny(new WaitHandle[] { okPausa, ocupadoPausa }, 3000);
+                    if (w == 0 && okDe == s && s == avisos) { listo = true; break; }   // solo el "!ok" de la sesión a la que se preguntó
+                    if (w == 1) Thread.Sleep(1000);   // "!ocupado": se reintenta; mudo (timeout): se vuelve a preguntar, sin dar nada por soltado
+                }
+                if (listo && !desiste.IsCompleted)
+                    try { tuberia.WriteByte(1); tuberia.Flush(); tuberia.WaitForPipeDrain(); } catch (Exception) { }   // si el cliente ya se fue, nadie queda autorizado
+            }
+        }
+    }
+
+    // Tras cada "!ok" (tambien el que llega tarde, con la peticion ya cancelada): la pausa corta la sesion en milisegundos; si a los 30 s sigue viva (pausa cancelada o WMI fallo),
+    // se cierra el 9P para que sdcarpetas lo monte de nuevo.
+    static void Recuperar(Socket p0)
+    {
+        int c0 = cortes;
+        for (int i = 0; i < 30 && cortes == c0; i++) Thread.Sleep(1000);
+        if (cortes == c0 && sesionP == p0) { quieto = false; try { p0.Close(); } catch (Exception) { } }
+    }
+
+    static void Confirmar(string linea) { lock (enVuelo) enVuelo.Remove(linea); }   // quita la primera coincidencia
+
+    // El invitado devuelve cada línea que atendió (sdcarpetas.c): lo confirmado sale de enVuelo.
+    static void LeerConfirmaciones(Socket n)
+    {
+        var b = new byte[512]; var linea = new List<byte>();
+        try
+        {
+            for (int r; (r = n.Receive(b)) > 0;)
+                for (int i = 0; i < r; i++)
+                    if (b[i] == (byte)'\n')
+                    {
+                        var l = Encoding.UTF8.GetString(linea.ToArray()); linea.Clear();
+                        if (l == "!ok" && n != avisos) { }   // de una sesión que ya no es la actual (el invitado reconectó): no autoriza nada
+                        else if (l == "!ok") { var p0 = sesionP; quieto = true; okDe = n; okPausa.Set(); new Thread(() => Recuperar(p0)) { IsBackground = true }.Start(); } else if (l == "!ocupado") ocupadoPausa.Set(); else Confirmar(l);
+                    }
+                    else linea.Add(b[i]);
+        }
+        catch (Exception) { }
+    }
+
+    // Sesión caída (pausa): lo enviado sin confirmar pudo no leerse; se reenvía al reconectar (a lo sumo, un escaneo de más de esa carpeta).
+    static void Reponer()
+    {
+        lock (turno) lock (enVuelo) { lock (pendientes) { foreach (var a in enVuelo) pendientes.Add(a); foreach (var a in cobertura) pendientes.Add(a); } enVuelo.Clear(); cobertura.Clear(); }
     }
 
     // ---------- Arranque ----------
@@ -572,6 +681,12 @@ static class HvCarpetas
         try { Hijo(null, "Windows"); throw new Exception("Autocomprobación: recurso inexistente"); } catch (Error9 e) when (e.N == ENOENT) { }
         if (Hijo(null, "Movies") != @"C:\x\Videos" || Hijo(@"C:\x\Videos", "a.mkv") != @"C:\x\Videos\a.mkv") throw new Exception("Autocomprobación de rutas fallida");
         if (Id(@"C:\A\b") != Id(@"c:\a\B") || Id(@"C:\a") == Id(@"C:\b")) throw new Exception("Autocomprobación de qid fallida");
+        // Avisos: Confirmar quita solo la primera coincidencia y Reponer devuelve lo no confirmado a la cola.
+        enVuelo.AddRange(new[] { "a/x", "b/y", "a/x" }); Confirmar("a/x"); Confirmar("z");
+        if (string.Join(",", enVuelo) != "b/y,a/x") throw new Exception("Autocomprobación de confirmaciones fallida");
+        Reponer();
+        if (enVuelo.Count != 0 || pendientes.Count != 2 || !pendientes.Contains("b/y") || !pendientes.Contains("a/x")) throw new Exception("Autocomprobación de Reponer fallida");
+        pendientes.Clear();
         Recursos.Clear(); Fuera.Clear();
     }
 
@@ -586,22 +701,31 @@ static class HvCarpetas
         foreach (var kv in Recursos) Console.WriteLine("{0} -> {1}", kv.Key, kv.Value);
         foreach (var f in Fuera) Console.WriteLine("fuera: " + f);
         Vigilar();
+        new Thread(HiloQuieto) { IsBackground = true }.Start();
         var servicio = new Guid(Puerto.ToString("x8") + "-facb-11e6-bd58-64006a7986d3");
         // Dos conexiones a sdcarpetas: "P" lleva el 9P (la monta el kernel), "N" los avisos de cambios. Mientras están
         // abiertas no hay nada que hacer (0 % de CPU, también con la VM en pausa); sin Android, un intento cada 2 s.
+        bool primera = true;   // 'N' = primer contacto de este proceso (Android reescanea todo); 'n' = reconexión tras una pausa (solo la cola)
         for (;;)
         {
+            bool retener;
+            lock (cerrojo) { retener = DateTime.UtcNow < retieneHasta; if (!retener) conectando = true; }
+            if (retener) { Thread.Sleep(250); continue; }
             try
             {
-                using (Socket n = Conectar(vm, servicio, 'N', tcp), p = Conectar(vm, servicio, 'P', tcp))   // P la última: su montaje espera al servidor
+                using (Socket n = Conectar(vm, servicio, primera ? 'N' : 'n', tcp), p = Conectar(vm, servicio, 'P', tcp))   // P la última: su montaje espera al servidor
                 {
                     Console.WriteLine("Android conectado");
-                    avisos = n;
+                    n.SendTimeout = 2000;   // sdcarpetas no lee avisos hasta montar: un Send no se queda colgado con la cola llena
+                    var lector = new Thread(() => LeerConfirmaciones(n)) { IsBackground = true }; lector.Start();
+                    sesionP = p; avisos = n; primera = false; lock (cerrojo) conectando = false;
+                    espera.Change(0, Timeout.Infinite);   // cambios de Windows durante la pausa; sdcarpetas los lee cuando ya montó el 9P
                     var t = DateTime.UtcNow;
-                    new Sesion(p).Servir();
-                    avisos = null;
+                    try { new Sesion(p).Servir(); }
+                    finally { cortes++; avisos = null; try { n.Close(); } catch (Exception) { } lector.Join(2000); Reponer(); }   // el lector de esta sesión muere antes de reponer: no confirma lo reenviado en la siguiente
                     // Android cerró enseguida (no pudo montar): no insistir cada 2 s.
-                    if (DateTime.UtcNow - t < TimeSpan.FromSeconds(5)) Thread.Sleep(60000);
+                    if (!quieto && DateTime.UtcNow - t < TimeSpan.FromSeconds(5)) Thread.Sleep(60000);
+                    quieto = false;
                 }
                 Console.WriteLine("Android desconectado");
             }
@@ -611,7 +735,7 @@ static class HvCarpetas
             catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused || e.SocketErrorCode == SocketError.TimedOut ||
                                               e.SocketErrorCode == SocketError.ConnectionReset || e.SocketErrorCode == SocketError.HostUnreachable) { }
             catch (Exception e) { Console.Error.WriteLine("Carpetas: " + e.GetBaseException().Message); }
-            avisos = null;
+            avisos = null; lock (cerrojo) conectando = false; quieto = false;
             VmActiva.Reintentar(2000);   // con la VM en pausa, ningún intento hasta reanudar
         }
     }

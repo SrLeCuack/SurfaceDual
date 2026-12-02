@@ -3,7 +3,7 @@
 # Disco 0: GRUB + kernel Android + ramdisk (del emulador, con fstab propio y bootconfig para Hyper-V). Disco 1: system.img.
 #   wsl -u root -e bash /mnt/c/SurfaceDual/RutaA/fase4/preparar.sh
 set -e
-F=$(cd "$(dirname "$0")" && pwd); S=$(cd "$F/../.." && pwd); W=/opt/fase4; K=/opt/kernel/src
+F=$(cd "$(dirname "$0")" && pwd); . "$F/paso.sh"; S=$(cd "$F/../.." && pwd); W=/opt/fase4; K=/opt/kernel/src
 IMG=$S/F2/imagenes/android-37/arm64-v8a
 # Arranque verificado propio (AVB, 18/11): vbmeta firmada con NUESTRA clave RSA-4096 (no la de Google) y dm-verity obligatorio
 # en system, vendor, product, system_ext y sdgraficos; estado honesto "yellow". VERIFICADO=0 lo quita (vuelve a "orange").
@@ -103,7 +103,7 @@ sed -i '/^service bt_vhci_forwarder /,/^\S/{/^\S/!d;/^service bt_vhci_forwarder 
 sed -i -e '/^    start vendor.dlkm_loader$/d' -e '/^    exec u:r:modprobe:s0 -- .* zram.ko$/d' -e '/^service goldfish-logcat /,/^\S/{/^\S/!d;/^service goldfish-logcat /d}' $V/etc/init/hw/init.ranchu.rc
 grep -cE '^    start vendor\.dlkm_loader$|zram\.ko$|goldfish-logcat' $V/etc/init/hw/init.ranchu.rc | grep -qx 0   # "! grep" no pararía con set -e
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/hw/init.ranchu.rc
-grep -c fstab.hyperv $V/etc/init/hw/init.ranchu.rc
+grep -q fstab.hyperv $V/etc/init/hw/init.ranchu.rc
 # El composer propio también crea la pantalla táctil por /dev/uinput (uhid:uhid 0660): grupo uhid.
 sed -i 's/^    group graphics drmrpc$/    group graphics drmrpc uhid/' $V/etc/init/hwc3.rc; grep -q "drmrpc uhid" $V/etc/init/hwc3.rc
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/init/hwc3.rc
@@ -181,15 +181,15 @@ for p in plat:system system_ext:system_ext product:product; do
   cat $SP/in/${p#*:}/${p%:*}_sepolicy_and_mapping.sha256 > $V/etc/selinux/precompiled_sepolicy.${p%:*}_sepolicy_and_mapping.sha256
 done
 # Etiqueta explícita, la de sus vecinos: un .sha256 que no existía en el vendor nace sin xattr.
-for f in $V/etc/selinux/precompiled_sepolicy*; do setfattr -n security.selinux -v "$(getfattr --only-values -n security.selinux $V/etc/selinux/plat_sepolicy_vers.txt)" $f; done
+for f in $V/etc/selinux/precompiled_sepolicy*; do setfattr -n security.selinux -v "$(getfattr --absolute-names --only-values -n security.selinux $V/etc/selinux/plat_sepolicy_vers.txt)" $f; done
 trap - EXIT; rm -rf $SP
 # Video por software: el mapper sube cada cuadro YUV a su textura con D3D12 dentro de mediaswcodec, que corre con seccomp.
 # Lo que le falta a su lista lo mide hal/gralloc/prueba_yuv seccomp (16/11: fcntl); mediaswcodec añade este archivo.
 printf 'fcntl: 1\n' > $V/etc/seccomp_policy/mediaswcodec.policy
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/seccomp_policy/mediaswcodec.policy
 bash "$F/graficos.sh" $V $W/graficos.erofs   # Mesa d3d12 + D3D12 + UMD de Qualcomm (partición sdgraficos)
-bash "$F/hal/camara/compilar.sh" $V >/dev/null   # cámaras de Windows (HvCamara.exe, vsock 5007) en lugar de las emuladas
-bash "$F/hal/sensores/compilar.sh" $V >/dev/null   # sensores reales de la Surface (HvSensores.exe, vsock 5009)
+sd_paso camara "$F/hal/camara/compilar.sh" $V   # cámaras de Windows (HvCamara.exe, vsock 5007) en lugar de las emuladas
+sd_paso sensores "$F/hal/sensores/compilar.sh" $V   # sensores reales de la Surface (HvSensores.exe, vsock 5009)
 bash "$F/carpetas/instalar.sh" $V   # carpetas de Windows en /data/media/0 por 9P (HvCarpetas.exe, vsock 5008)
 # Identidad real (pedido del usuario 25/11: integración nativa, no simulada): ro.hardware=surfacedual (bootconfig, abajo) en
 # vez de "ranchu", el nombre del emulador. Con "ranchu" la app de Meet se creía en un emulador y usaba un motor de voz falso
@@ -335,7 +335,7 @@ if [ ! -f $W/system_ext_hv.erofs ]; then
     sed -i "/setprop service.sf.prime_shader_cache 0/a\    setprop $G.sample_rate.$PROC 1\n    setprop $G.process_sampling.$PROC 1\n    setprop $G.max_allocs.$PROC 1024" /tmp/se/etc/init/surfacedual.rc
     grep -q "$G.sample_rate.$PROC 1" /tmp/se/etc/init/surfacedual.rc
   fi
-  setfattr -n security.selinux -v "$(getfattr --only-values -n security.selinux "$(ls /tmp/se/etc/init/*.rc | head -1)")" /tmp/se/etc/init/surfacedual.rc
+  setfattr -n security.selinux -v "$(getfattr --absolute-names --only-values -n security.selinux "$(ls /tmp/se/etc/init/*.rc | head -1)")" /tmp/se/etc/init/surfacedual.rc
   # Overlay propio del framework (RutaA/fase4/overlay: 120 Hz, Circle to Search; compilar antes con overlay/compilar.sh).
   # En system_ext y no en vendor: los RRO de product (el autogenerado del emulador) mandan sobre los de vendor y vaciaban
   # config_defaultContextualSearchPackageName; system_ext es la última partición en el orden de overlays.
@@ -343,7 +343,7 @@ if [ ! -f $W/system_ext_hv.erofs ]; then
   install -m 0644 "$F/overlay/SurfaceDualFramework.apk" /tmp/se/overlay/SurfaceDualFramework.apk
   setfattr -n security.selinux -v u:object_r:system_file:s0 /tmp/se/overlay /tmp/se/overlay/SurfaceDualFramework.apk
   install -m 0644 "$S/F3/agente/agente.dex" /tmp/se/framework/surfacedual_agente.dex
-  setfattr -n security.selinux -v "$(getfattr --only-values -n security.selinux "$(ls /tmp/se/etc/init/*.rc | head -1)")" /tmp/se/framework/surfacedual_agente.dex
+  setfattr -n security.selinux -v "$(getfattr --absolute-names --only-values -n security.selinux "$(ls /tmp/se/etc/init/*.rc | head -1)")" /tmp/se/framework/surfacedual_agente.dex
   mkfs.erofs -zlz4hc,12 -b4096 -C16384 -T1230768000 -Ubb98928d-2e92-54eb-9c0c-62d81631b302 --mount-point=/system_ext $W/system_ext_hv.erofs /tmp/se >/dev/null
   [ $(stat -c %s $W/system_ext_hv.erofs) -le $SMAX ] || { rm $W/system_ext_hv.erofs; echo "system_ext_hv no cabe"; exit 1; }
   echo $SEV > $W/system_ext_hv.version

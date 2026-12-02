@@ -109,7 +109,8 @@ static int probar(ID3D12Device *d, int FMT, int W, int H, int VUELTAS) {
     int fallos = !okPl;
     for (int lado = 0; lado < 2; lado++) {
         double c = 1.164 * (Y[lado] - 16), u = U[lado] - 128, v = V[lado] - 128;
-        const double *k = H >= 720 ? (const double[]){1.793, 0.213, 0.533, 2.112} : (const double[]){1.596, 0.391, 0.813, 2.018};
+        static const double k709[] = {1.793, 0.213, 0.533, 2.112}, k601[] = {1.596, 0.391, 0.813, 2.018};
+        const double *k = H >= 720 ? k709 : k601;
         double ref[3] = {c + k[0] * v, c - k[1] * u - k[2] * v, c + k[3] * u};
         auto *px = (uint8_t *)q + (size_t)(H / 2) * S * 4 + (size_t)(lado ? W * 3 / 4 : W / 4) * 4;
         for (int k = 0; k < 3; k++) if (std::abs(px[k] - std::clamp(ref[k], 0.0, 255.0)) > 2) fallos++;

@@ -106,6 +106,7 @@ static class GiroCompartido
     // Ajustes rápidos); si una versión de Windows lo quita, falla y queda solo la preferencia.
     [DllImport("user32.dll", EntryPoint = "#2507")] static extern bool SetAutoRotation(bool activar);
     const string Clave = @"HKEY_CURRENT_USER\Software\SurfaceDual";
+    static bool mostrado; static int intentosGiro; static System.Windows.Forms.Timer reintentoGiro;
     static bool bloqueoUsuario;   // el bloqueo que ya tenía el usuario: Android tampoco gira (como antes)
     static Windows.Devices.Sensors.SimpleOrientationSensor sensor;
 
@@ -129,6 +130,7 @@ static class GiroCompartido
     // En el hilo de la ventana. El aviso del sensor solo con Android delante (con Windows delante nadie lo necesita).
     public static void Mostrado(bool si)
     {
+        mostrado = si; intentosGiro = 0;
         SetDisplayAutoRotationPreferences(si ? 1 /* LANDSCAPE */ : 0 /* NONE */);
         if (si) Bloquear(); else Soltar();
         if (sensor == null) return;
@@ -144,7 +146,13 @@ static class GiroCompartido
             bloqueoUsuario = Bloqueado();
             // Solo con Windows ya apaisado: el bloqueo congela la orientación actual (en vertical, Android saldría en una
             // franja). shortcut: monitor principal = panel de la Surface; con pantalla externa como principal, revisar.
-            if (bloqueoUsuario || SystemInformation.PrimaryMonitorSize.Width <= SystemInformation.PrimaryMonitorSize.Height) return;
+            if (bloqueoUsuario) return;
+            if (SystemInformation.PrimaryMonitorSize.Width <= SystemInformation.PrimaryMonitorSize.Height)
+            {   // Windows estaba vertical al abrir: la preferencia lo pone apaisado en un instante; se reintenta (6 x 0,7 s) en vez de dejar a Android en una franja
+                if (++intentosGiro <= 6) { if (reintentoGiro == null) { reintentoGiro = new System.Windows.Forms.Timer { Interval = 700 }; reintentoGiro.Tick += (s, e) => { reintentoGiro.Stop(); if (mostrado) Bloquear(); }; } reintentoGiro.Start(); }
+                return;
+            }
+            intentosGiro = 0;
             Microsoft.Win32.Registry.SetValue(Clave, "GiroBloqueado", 1);   // antes de bloquear: si el proceso muere, el próximo arranque lo suelta
             if (!SetAutoRotation(false)) Microsoft.Win32.Registry.SetValue(Clave, "GiroBloqueado", 0);   // falló: queda solo la preferencia
         }

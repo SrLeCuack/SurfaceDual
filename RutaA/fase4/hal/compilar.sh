@@ -2,15 +2,16 @@
 # Compila los HAL de gráficos de Hyper-V (WSL root, clang ARM64 nativo + sysroot del NDK r27c, como fase1b).
 #   wsl -u root -e bash /mnt/c/SurfaceDual/RutaA/fase4/hal/compilar.sh
 set -e
+. "$(dirname "$(readlink -f "$0")")/../paso.sh"
 H=$(cd "$(dirname "$0")" && pwd); S=$(cd "$H/../../.." && pwd)
 NDKT=$S/herramientas/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64; SYS=$NDKT/sysroot; RD=$NDKT/lib/clang/18
 O=/opt/fase4/hal; mkdir -p $O/obj; [ "$(cat $O/opciones 2>/dev/null)" = v3 ] || { rm -f $O/obj/*.o; echo v3 > $O/opciones; }   # cambiar v3 al cambiar CXX
 # Cabeceras de libbinder_ndk de Android 17 (frameworks/native android17-release): las del NDK r27c son viejas para estos stubs.
-[ -d /opt/fase4/binder_ndk/include_ndk ] || { B=https://android.googlesource.com/platform/frameworks/native/+archive/refs/heads/android17-release/libs/binder/ndk
-  for p in include_ndk include_cpp include_platform; do mkdir -p /opt/fase4/binder_ndk/$p; curl -fsSL "$B/$p.tar.gz" | tar xz -C /opt/fase4/binder_ndk/$p; done; }
+sd_hay /opt/fase4/binder_ndk/include_platform || { B=https://android.googlesource.com/platform/frameworks/native/+archive/refs/heads/android17-release/libs/binder/ndk
+  for p in include_ndk include_cpp include_platform; do sd_hay /opt/fase4/binder_ndk/$p || sd_bajar "$B/$p.tar.gz" /opt/fase4/binder_ndk/$p; done; }
 # Oryon (X Elite/X2) es ARMv8.7+: 8.2 da LSE (atómicos en una instrucción, con -mno-outline-atomics) y fp16 sin romper nada (29/11).
 CXX="clang++ --target=aarch64-linux-android35 --sysroot=$SYS -resource-dir=$RD -march=armv8.2-a -mno-outline-atomics -std=c++20 -O2 -fPIC
-     -D__ANDROID_VENDOR__ -DBINDER_STABILITY_SUPPORT -I/opt/fase4/binder_ndk/include_cpp -I/opt/fase4/binder_ndk/include_ndk -I/opt/fase4/binder_ndk/include_platform -I$H/gen/include -fuse-ld=lld -stdlib=libc++ -static-libstdc++ -rtlib=compiler-rt --unwindlib=libunwind"
+     -D__ANDROID_VENDOR__ -DBINDER_STABILITY_SUPPORT -I/opt/fase4/binder_ndk/include_cpp -I/opt/fase4/binder_ndk/include_ndk -I/opt/fase4/binder_ndk/include_platform -I$H/gen/include -Wno-unused-command-line-argument -fuse-ld=lld -stdlib=libc++ -static-libstdc++ -rtlib=compiler-rt --unwindlib=libunwind"
 # Stubs AIDL (una vez; se recompilan si cambia el .cpp).
 for c in $(find $H/gen/src -name '*.cpp'); do
   o=$O/obj/$(echo ${c#$H/gen/src/} | tr / _).o

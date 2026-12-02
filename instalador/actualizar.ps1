@@ -15,6 +15,7 @@ $Origen = Split-Path $PSScriptRoot
 Remove-Item (Join-Path $PSScriptRoot 'actualizado.txt') -ErrorAction SilentlyContinue   # marca de terminado (abajo): al repetir, deja de valer hasta acabar otra vez
 $yo = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $hecho = Leer-Json (Join-Path $(if ($Estado) { $Estado } else { $DATOS }) 'hecho.json')
+if (-not $hecho -and (Test-Path (Join-Path $PSScriptRoot 'empaquetar.ps1'))) { Di (T 'Esta es una copia de desarrollo (no un paquete descargado): no hay instalación que actualizar.' 'This is a development copy (not a downloaded package): there is no installation to update.') Yellow; Salir 2 }
 if (-not $hecho -or -not $hecho.Launcher) { Di (T 'Surface Dual no está instalado en este equipo (o la instalación no terminó). Use Instalar.cmd.' 'Surface Dual is not installed on this PC (or the installation did not finish). Use Instalar.cmd.') Yellow; Salir 2 }
 $Destino = $hecho.Destino
 if (-not $Estado -and -not (Ruta-Valida $Destino) -or -not (Test-Path (Join-Path $Destino 'RutaA\fase4\host'))) { Di (T "La instalación anotada ($Destino) no se encuentra. Use Instalar.cmd." "The recorded installation ($Destino) was not found. Use Instalar.cmd.") Red; Salir 2 }
@@ -26,7 +27,8 @@ Titulo (T "Actualizar Surface Dual: de la versión $vVieja a la $vNueva" "Update
 if (-not $Estado -and -not (Es-Admin)) {   # igual que el instalador: UAC, diciendo quién es la persona
   Pasos (T 'Windows va a pedir permiso de administrador:' 'Windows is going to ask for administrator permission:') @((T 'Aparecerá una ventana "¿Quieres permitir que esta aplicación haga cambios en el dispositivo?".' 'A window "Do you want to allow this app to make changes to your device?" will appear.'), (T 'Pulse "Sí".' 'Click "Yes".'))
   try { Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Usuario $yo -Idioma $Idioma" }
-  catch { Di (T 'No se dio el permiso de administrador: no se actualizó nada.' 'Administrator permission was not given: nothing was updated.') Red; exit 2 }
+  catch { $c = $_.Exception; while ($c.InnerException) { $c = $c.InnerException }; if ($c.NativeErrorCode -ne 1223) { throw }   # 1223 = el usuario canceló el UAC; otro fallo sale por el trap (código 1)
+    Di (T 'No se dio el permiso de administrador: no se actualizó nada.' 'Administrator permission was not given: nothing was updated.') Red; exit 4 }
   exit 0
 }
 if ($Usuario -and $Usuario -ne $yo) { Di (T 'El permiso lo dio OTRA cuenta de Windows. Inicie sesión con la cuenta que instaló Surface Dual y repita.' 'Permission was given by ANOTHER Windows account. Sign in with the account that installed Surface Dual and try again.') Red; Salir 2 }
@@ -103,7 +105,7 @@ if ($imgNueva -and $imgNueva -ne (Get-Content $reciboImg -ErrorAction SilentlyCo
     # Precompilados de esta versión (Mesa, etc.): sin esto preparar.sh usaría los sembrados al instalar una versión anterior.
     & wsl.exe -d $DISTRO -u root -e env SD_IDIOMA=$Idioma bash "$(Ruta-Wsl $Destino)/instalador/armar.sh" --sembrar "$(Ruta-Wsl $Destino)" | Out-Host
     if ($LASTEXITCODE) { throw (T "No se pudieron poner los precompilados nuevos (código $LASTEXITCODE). Sus datos no se tocaron: repita Actualizar.cmd." "The new prebuilt files could not be set up (code $LASTEXITCODE). Your data was not touched: run Actualizar.cmd again.") }
-    $salida = & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 SOC_WINDOWS=$soc bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh"
+    $salida = & wsl.exe -d $DISTRO -u root -e env PRODUCCION=1 VERIFICADO=0 SOC_WINDOWS=$soc SD_LOGS="$(Ruta-Wsl $Destino)/instalador/registros" bash "$(Ruta-Wsl $Destino)/RutaA/fase4/preparar.sh"
     $fallo = $LASTEXITCODE   # antes de cualquier otro comando
     $salida | Where-Object { $_ -match '^(aviso|ERROR)' } | ForEach-Object { Write-Host $_ }
     if ($fallo) { $salida | Select-Object -Last 15 | ForEach-Object { Write-Host $_ } }   # el motivo real ("no cabe"...) no siempre empieza por ERROR
@@ -123,7 +125,7 @@ if (($apkCambia -or (Get-ChildItem $f4 -Filter '*.vhdx.anterior' -ErrorAction Si
   Di (T '  3/4 Actualizar la pantalla de inicio de Android (Android se enciende un momento por detrás)...' '  3/4 Updating the Android home screen (Android starts briefly in the background)...')
   $ok = $false; $listo = $false
   # set-home-activity también aquí: si Android perdió la app (22/11, apagado de golpe), al reinstalarla volvía la de Google.
-  try { $listo = Conectar; if ($listo) { & $adb -s $d install -r (Join-Path $Destino $apk) *> $null; $ok = -not $LASTEXITCODE; if ($ok) { & $adb -s $d shell cmd package set-home-activity com.surfacedual.launcher/.Inicio *> $null } } }
+  try { $listo = Conectar; if ($listo) { & $adb -s $d install -r (Join-Path $Destino $apk) *> $null; $ok = -not $LASTEXITCODE; if ($ok) { $ea = $ErrorActionPreference; $ErrorActionPreference = "Continue"; $h = "$(& $adb -s $d shell cmd package set-home-activity com.surfacedual.launcher/.Inicio 2>&1)"; $ok = -not $LASTEXITCODE -and $h -notmatch "Error|Exception|Unknown"; $ErrorActionPreference = $ea } } }
   catch { } finally {
     Soltar
     if ((Get-VM -Name $VM).State -eq 'Running') { Suspend-VM -Name $VM -ErrorAction SilentlyContinue }   # en pausa hasta que la persona entre
@@ -142,9 +144,9 @@ Di (T '  4/4 Volver a abrir el icono de Surface Dual...' '  4/4 Reopening the Su
 if (-not $SinAndroid) { Start-Process explorer.exe "`"$(Join-Path $Destino 'F2\build\emulator\Bandeja.exe')`"" }
 
 $estado = if ($SinAndroid) { 'Off' } else { "$((Get-VM -Name $VM -ErrorAction SilentlyContinue).State)" }
-Titulo (T 'Actualizado' 'Updated')
+Titulo $(if ($ok) { T 'Actualizado' 'Updated' } else { T 'Actualizado, con un aviso' 'Updated, with a warning' })
 Pasos (T 'Listo:' 'Done:') @(
-  (T "Surface Dual está en la versión $vNueva. Sus apps y datos de Android siguen igual." "Surface Dual is now on version $vNueva. Your Android apps and data are unchanged."),
+  $(if ($ok) { T "Surface Dual está en la versión $vNueva. Sus apps y datos de Android siguen igual." "Surface Dual is now on version $vNueva. Your Android apps and data are unchanged." } else { T "Surface Dual está en la versión $vNueva, pero la pantalla de inicio de Android no quedó bien puesta. Repita Actualizar.cmd; sus apps y datos están a salvo." "Surface Dual is on version $vNueva, but the Android home screen was not set up properly. Run Actualizar.cmd again; your apps and data are safe." }),
   $(if ($estado -eq 'Paused') { T 'Android quedó en pausa: para entrar, quite el teclado o abra "Android (Surface Dual)" en el menú Inicio.' 'Android is paused: to open it, detach the keyboard or open "Android (Surface Dual)" from the Start menu.' }
     else { T 'Para entrar a Android, quite el teclado o abra "Android (Surface Dual)" en el menú Inicio.' 'To open Android, detach the keyboard or open "Android (Surface Dual)" from the Start menu.' }))
-Salir 0
+Salir $(if ($ok) { 0 } else { 3 })

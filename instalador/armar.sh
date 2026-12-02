@@ -7,9 +7,13 @@
 #   bash armar.sh --prueba <dir> [raíz]               solo c) y d) hacia <dir> con el zip local y compara con lo de este equipo
 # Variables: SD_REHACER=1 rehace android.vhdx de fábrica (borra los datos de Android); SD_ADB_DIR = carpeta .android de Windows.
 set -euo pipefail
-MODO=real P=
+ARGS=("$@"); MODO=real P=
 case "${1:-}" in --simular) MODO=simular; shift;; --sembrar) MODO=sembrar; shift;; --prueba) MODO=prueba; P=${2:?falta el directorio de prueba}; shift 2;; esac
 R=$(cd "${1:-$(dirname "$0")/..}" && pwd); D=$R/instalador
+# Todo lo que sale por pantalla va también a instalador/armado.log (lo recoge Diagnostico.cmd); los pasos largos dejan su registro completo en instalador/registros (issue #12).
+if [ "$MODO" = real ] && [ -z "${SD_EN_LOG:-}" ]; then
+  export SD_EN_LOG=1 SD_LOGS=$D/registros; mkdir -p "$SD_LOGS"; bash "$0" "${ARGS[@]}" 2>&1 | tee "$D/armado.log"; exit ${PIPESTATUS[0]}
+fi
 IMGZ=$R/F2/imagenes/arm64-v8a-37.0_r08.zip; IMG=$R/F2/imagenes/android-37/arm64-v8a
 IMG_URL=https://dl.google.com/android/repository/sys-img/google_apis_playstore/arm64-v8a-37.0_r08.zip
 IMG_TAM=2166618231 IMG_SHA=ac251e27178d78cffb0b7ee577d79643491a89a6

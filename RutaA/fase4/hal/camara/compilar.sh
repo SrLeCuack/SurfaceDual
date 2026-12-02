@@ -4,18 +4,19 @@
 # solo APIs en C del dispositivo (libbinder_ndk, liblog, libcutils, libjpeg, libexif, libyuv) y el mapper de nuestro gralloc.
 #   wsl -u root -e bash .../hal/camara/compilar.sh [dir del vendor]   (con dir: lo instala; lo llama preparar.sh)
 set -e
+. "$(dirname "$(readlink -f "$0")")/../../paso.sh"; set -o pipefail
 C=$(cd "$(dirname "$0")" && pwd); H=$(dirname "$C"); S=$(cd "$H/../../.." && pwd); V=$1
 NDKT=$S/herramientas/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64; SYS=$NDKT/sysroot; RD=$NDKT/lib/clang/18
 O=/opt/fase4/hal/camara; mkdir -p $O/obj; SRC=/opt/fase4/src_cam; R=https://android.googlesource.com
 # Cabeceras de AOSP android17-release (una vez): metadatos de cámara (se compilan dentro: C puro), libjpeg-turbo, libexif, libyuv.
 if [ ! -f $SRC/listo ]; then
-  get() { mkdir -p $SRC/$2; curl -fsSL "$R/$1/+archive/refs/heads/android17-release/$3.tar.gz" | tar xz -C $SRC/$2; }
+  get() { sd_bajar "$R/$1/+archive/refs/heads/android17-release/$3.tar.gz" $SRC/$2; }
   get platform/system/media sm/camera camera
-  curl -fsSL "$R/platform/system/media/+/refs/heads/android17-release/private/camera/include/camera_metadata_hidden.h?format=TEXT" | base64 -d > $SRC/sm/camera/src/camera_metadata_hidden.h
+  sd_texto "$R/platform/system/media/+/refs/heads/android17-release/private/camera/include/camera_metadata_hidden.h?format=TEXT" $SRC/sm/camera/src/camera_metadata_hidden.h
   get platform/external/libexif libexif libexif
   get platform/external/libyuv libyuv/include include
   mkdir -p $SRC/jpeg; for f in jpeglib.h jmorecfg.h jerror.h jconfig.h; do
-    curl -fsSL "$R/platform/external/libjpeg-turbo/+/refs/heads/android17-release/$f?format=TEXT" | base64 -d > $SRC/jpeg/$f; done
+    sd_texto "$R/platform/external/libjpeg-turbo/+/refs/heads/android17-release/$f?format=TEXT" $SRC/jpeg/$f; done
   touch $SRC/listo
 fi
 G=/opt/fase4/hal/libaidl_graficos.a; [ -f $G ] || { echo "falta $G: correr antes hal/compilar.sh"; exit 1; }   # graphics.common y common
@@ -87,7 +88,7 @@ XML
 # El ajuste "landscape to portrait" del emulador (camera.enable_landscape_to_portrait) le da a las apps una orientación de
 # sensor girada y pide ROTATE_AND_CROP, que este HAL no hace: fotos y vídeos salían en vertical con la tablet en
 # horizontal (medido 17/11). Aquí la pantalla y las cámaras ya son horizontales: orientación real (0).
-E=$(getfattr --only-values -n security.selinux $V/build.prop)
+E=$(getfattr --absolute-names --only-values -n security.selinux $V/build.prop)
 sed -i 's/^camera.enable_landscape_to_portrait=true$/camera.enable_landscape_to_portrait=false/' $V/build.prop
 grep -qx 'camera.enable_landscape_to_portrait=false' $V/build.prop; setfattr -n security.selinux -v "$E" $V/build.prop
 ETQ vendor_configs_file $V/etc/init/android.hardware.camera.provider.ranchu.rc \

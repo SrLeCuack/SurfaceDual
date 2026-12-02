@@ -31,8 +31,12 @@
 static const char *const carpetas[] = {"Movies", "Pictures", "Download", "Documents", "DCIM"};
 static const char *datos = "/data/media/0";
 
+static unsigned sin_escanear;   // carpetas con un aviso atendido sin escanear (aún sin enlace en PASO) o cuyo fork falló: se escanean enteras en cuanto se pueda (cada 30 s), también entre montajes
 static unsigned sin_propagar;   // carpetas cuyo enlace no llegó a PASO: no se reintentan hasta otro montaje (9P o PASO)
 static unsigned long long paso_id;   // id de montaje de PASO (0 = sin montar); vold puede rehacerlo entre dos despertares
+static int sesion_previa;   // ya hubo una sesión 9P con este HvCarpetas: lo que cambió en la pausa llega por el canal de avisos
+static int ce_cifrado;   // el último intento de montar dijo "CE aún cifrado": nada montado ni por montar
+static int quieto;   // el host va a pausar la VM: enlaces y 9P ya soltados, no se vuelve a montar hasta otra conexión 'P' (el 9P viejo muere en la pausa)
 static int paso_nuevo;   // PASO montado en este despertar: MediaProvider va a escanear el volumen entero (REASON_MOUNTED)
 
 // Se mira en cada despertar, con o sin 9P: así una conexión tardía de Windows no se confunde con un volumen recién montado.
@@ -58,14 +62,17 @@ static void desmontar(void) {
 }
 
 // Escanear en MediaStore una carpeta ("Movies/Series"), por la shell como "am broadcast" (dominio shell: cmd/binder).
-static void escanear(const char *rel) {
+// 0 = pedido (o prueba en el host); -1 = no se pudo lanzar (fork): no se confirma al host y se reenvía al reconectar.
+static int escanear(const char *rel) {
     char uri[1400] = "file:///storage/emulated/0/", *o = uri + strlen(uri);
     for (const unsigned char *c = (const unsigned char *)rel; *c && o < uri + sizeof uri - 4; c++)
         if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || strchr("/-._~", *c)) *o++ = *c;
         else o += sprintf(o, "%%%02X", *c);
     *o = 0;
 #ifdef __ANDROID__
-    if (fork() == 0) {
+    pid_t hijo = fork();
+    if (hijo < 0) return -1;
+    if (hijo == 0) {
         int n = open("/dev/null", O_RDWR);
         dup2(n, 0); dup2(n, 1); dup2(n, 2);
         if (n > 2) close(n);
@@ -77,6 +84,7 @@ static void escanear(const char *rel) {
 #else
     printf("escanear %s\n", uri);
 #endif
+    return 0;
 }
 
 static int igual(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
@@ -118,9 +126,17 @@ static int llega(const char *rel) {
     return !stat(o, &a) && !stat(p, &b) && igual(&a, &b);
 }
 
+// Anota la carpeta de primer nivel de rel ("Movies/Series") para escanearla entera cuando llegue a PASO.
+static void anotar(const char *rel) {
+    unsigned n = strcspn(rel, "/");
+    for (unsigned i = 0; i < sizeof carpetas / sizeof *carpetas; i++)
+        if (strlen(carpetas[i]) == n && !strncmp(carpetas[i], rel, n)) sin_escanear |= 1u << i;
+}
+
 // Enlaza en /data/media/0 cada carpeta de Windows que falte ahí o en PASO (vold lo rehace sin ella). Idempotente: lo que ya
 // está bien no se toca, y un enlace que falla no cambia mountinfo, así que no se reintenta en bucle.
-static void enlazar(void) {
+// escanea: tras montar por primera vez (o HvCarpetas nuevo) se escanean las 5; tras una pausa, solo lo que avise Windows.
+static void enlazar(int escanea) {
     struct stat w, s;
     char o[256], d[256], p[256];
     if (!paso_id) return;   // vold aún no lo montó (o lo rehace, no recursivo): esperar a su evento
@@ -139,9 +155,25 @@ static void enlazar(void) {
             else if (!igual(&s, &w)) { sin_propagar |= 1u << i; fprintf(stderr, "sdcarpetas: %s no llega a " PASO "\n", carpetas[i]); }
             // Con el volumen recién montado no: su escaneo completo ya la ve, y uno dirigido que MediaProvider corra mientras
             // prepara su vista vio la carpeta de debajo (medido 30/11: 1537 filas de Download borradas y reinsertadas).
-            else if (!paso_nuevo) escanear(carpetas[i]);
+            else if (!paso_nuevo && escanea) { if (escanear(carpetas[i]) < 0) sin_escanear |= 1u << i; else sin_escanear &= ~(1u << i); }   // el escaneo entero cubre lo anotado
         }
     }
+}
+
+// "!pausa" del host (justo antes de Suspend-VM): una pausa con el 9P en uso hace que un escaneo de MediaProvider vea E/S errónea en lo que ya recorrió y borre sus filas
+// (medido 1/12: 4 758 filas). Sin umount a la fuerza (sin MNT_DETACH): EBUSY = alguien las tiene abiertas (un escaneo) y se contesta "!ocupado" (el host reintenta).
+// Soltadas, MediaProvider solo ve la barrera .nomedia de debajo (ver ocultar()) hasta que se reanude y se vuelvan a enlazar.
+static int quietar(void) {
+    char d[256];
+    int ocupado = 0;
+    for (unsigned i = 0; i < sizeof carpetas / sizeof *carpetas; i++) {
+        snprintf(d, sizeof d, "%s/%s", datos, carpetas[i]);
+        if (umount2(d, 0) && errno == EBUSY) ocupado = 1;   // EINVAL: no estaba enlazada
+    }
+    if (!ocupado && umount2(RAIZ, 0) && errno != EINVAL) ocupado = 1;
+    if (ocupado) { enlazar(0); return 0; }   // las que se soltaron vuelven (barrera: nada se borra mientras tanto)
+    sin_propagar = 0;
+    return 1;
 }
 
 static int montar(int fd) {
@@ -167,7 +199,9 @@ static int montar(int fd) {
              fd, fd, uid, ctx);
     mkdir(RAIZ, 0700);
     if (mount("windows", RAIZ, "9p", MS_NOSUID | MS_NODEV | MS_NOEXEC, op)) { perror("mount 9p"); return -1; }
-    enlazar();
+    int primera = !sesion_previa;
+    sesion_previa = 1;
+    enlazar(primera);
     return 0;
 }
 
@@ -193,7 +227,7 @@ int main(int argc, char **argv) {
     for (;;) {
         // Del 9P solo interesa el cierre (el kernel lee sus datos): POLLRDHUP sin POLLIN.
         struct pollfd pf[5] = {{l, POLLIN, 0}, {p9, POLLRDHUP, 0}, {av, POLLIN, 0}, {mi, POLLPRI, 0}, {in, POLLIN, 0}};
-        if (poll(pf, 5, -1) < 0) { if (errno == EINTR) continue; perror("poll"); return 1; }
+        if (poll(pf, 5, sin_escanear ? 30000 : -1) < 0) { if (errno == EINTR) continue; perror("poll"); return 1; }
         mirar_paso();
         if (pf[4].revents) {   // basta con despertar (abajo se reconcilia); se vacía hasta EAGAIN
             char ev[4096];
@@ -204,23 +238,12 @@ int main(int argc, char **argv) {
         if (pf[1].revents) {
             fprintf(stderr, "sdcarpetas: 9P cerrado, desmonto\n");
             if (montado) desmontar();
-            close(p9); p9 = -1; montado = 0;
+            close(p9); p9 = -1; montado = 0; quieto = 0;
         }
-        if (pf[2].revents) {
+        if (pf[2].revents) {   // solo se lee aquí; las líneas se atienden al final de la vuelta, con el 9P ya aceptado y montado si tocaba
             ssize_t r = read(av, lin + n, sizeof lin - 1 - n);
             if (r <= 0) { close(av); av = -1; n = 0; }
-            else {
-                n += r; lin[n] = 0;
-                char *ini = lin, *fin;
-                while ((fin = strchr(ini, '\n'))) {
-                    *fin = 0;
-                    // Del host (más fiable), pero se valida igual: relativa, sin "..", a una de las carpetas.
-                    if (montado && !paso_nuevo && !strstr(ini, "..") && ini[0] != '/' && llega(ini)) escanear(ini);
-                    ini = fin + 1;
-                }
-                n = strlen(ini); memmove(lin, ini, n + 1);
-                if (n == sizeof lin - 1) n = 0;   // línea absurda: se descarta
-            }
+            else { n += r; lin[n] = 0; }
         }
         if (pf[0].revents & POLLIN) {
             struct sockaddr_vm p;
@@ -234,8 +257,9 @@ int main(int argc, char **argv) {
                 if (p9 >= 0) { if (montado) desmontar(); close(p9); }
                 struct timeval sin = {0, 0};
                 setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &sin, sizeof sin);   // el kernel lee sin plazo
-                p9 = c; montado = 0;   // se monta abajo, en cuanto /data/media/0 esté descifrado
-            } else if (tipo == 'N') {
+                p9 = c; montado = 0; quieto = 0; ce_cifrado = 0;   // se monta abajo, en cuanto /data/media/0 esté descifrado
+            } else if (tipo == 'N' || tipo == 'n') {
+                if (tipo == 'N') sesion_previa = 0;   // HvCarpetas nuevo: pudo perderse algo mientras no estuvo
                 if (av >= 0) close(av);
                 av = c; n = 0;
             } else close(c);
@@ -243,9 +267,41 @@ int main(int argc, char **argv) {
         // datos puede no existir aún en zygote-start (vold lo crea al preparar el usuario): se reintenta en cada despertar,
         // antes de reconciliar, para que una carpeta creada después de este punto dé evento.
         if (in >= 0 && vigila < 0) vigila = inotify_add_watch(in, datos, IN_CREATE | IN_MOVED_TO | IN_ONLYDIR);
-        if (p9 >= 0 && !montado) {
+        if (p9 >= 0 && !montado && !quieto) {
             int r = montar(p9);   // 1 = CE aún cifrado
+            ce_cifrado = r == 1;
             if (r < 0) { close(p9); p9 = -1; } else montado = !r;
-        } else if (montado) enlazar();
+        } else if (montado) enlazar(1);
+        for (unsigned i = 0; montado && !paso_nuevo && sin_escanear && i < sizeof carpetas / sizeof *carpetas; i++)
+            if ((sin_escanear >> i & 1) && llega(carpetas[i]) && escanear(carpetas[i]) == 0) sin_escanear &= ~(1u << i);
+        if (av >= 0 && n > 0) {   // atender los avisos del host (al final: la conexión P pendiente ya se aceptó y se montó)
+            char resto[sizeof lin], *ini = lin, *fin;
+            size_t m = 0;
+            while ((fin = strchr(ini, '\n'))) {
+                *fin = 0;
+                // Del host (más fiable), pero se valida igual: relativa, sin "..", a una de las carpetas.
+                // El host reenvía lo que no confirmo (la sesion se cae en una pausa antes de leerlo): se devuelve la linea tal cual cuando
+                // ya se atendió. Sin confirmar si el 9P se cerro en este mismo despertar. La linea vacia es relleno del host.
+                if (!strcmp(ini, "!pausa")) {
+                    // Siempre se contesta (el host no da por soltado a un invitado que calla). Con un 9P por montar (o una conexión P sin aceptar): "!ocupado", se reintenta.
+                    struct pollfd pend = {l, POLLIN, 0};
+                    int por_montar = !montado && (poll(&pend, 1, 0) > 0 || (p9 >= 0 && !quieto && !ce_cifrado));
+                    if (!por_montar && (!montado || quietar())) { quieto = 1; montado = 0; if (dprintf(av, "!ok\n") < 0) {} }
+                    else if (dprintf(av, "!ocupado\n") < 0) {}
+                } else if (!(montado && paso_id)) {
+                    size_t k = strlen(ini);   // sin 9P o sin PASO aún: se guarda tal cual para cuando haya (como antes, que no se leía hasta entonces)
+                    if (k) { memcpy(resto + m, ini, k); resto[m + k] = '\n'; m += k + 1; }
+                } else if (*ini) {
+                    // paso_nuevo: lo cubre el escaneo del volumen. Sin enlace en PASO (llega()=0) no hay nada que escanear aún: se anota y se escanea entera al enlazarse.
+                    int valida = !strstr(ini, "..") && ini[0] != '/', hecho = 1;
+                    if (valida && !paso_nuevo) { if (llega(ini)) hecho = escanear(ini) == 0; else anotar(ini); }
+                    if (hecho && dprintf(av, "%s\n", ini) < 0) {}
+                }
+                ini = fin + 1;
+            }
+            size_t t = strlen(ini);
+            if (m + t < sizeof lin - 1) { memcpy(lin, resto, m); memmove(lin + m, ini, t + 1); n = m + t; }
+            else n = 0;   // línea absurda o demasiado acumulado: se descarta
+        }
     }
 }

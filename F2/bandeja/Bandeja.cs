@@ -28,6 +28,13 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
             Application.Run();
             return;
         }
+        if (a.Length > 0 && a[0] == "/probar-aviso")   // prueba visual del aviso de error (un botón + "Ver detalles"); se cierra solo a los 60 s
+        {
+            ui = new Control(); ui.CreateControl();
+            ErrorAlEntrar(Path.GetTempPath());
+            Application.Run();
+            return;
+        }
         if (a.Length > 0 && a[0] == "/probar-panel")   // prueba visual del panel (claro/oscuro): se cierra con Esc o a los 15 s
         {
             PanelRapido.Alternar(a.Length > 1 ? a[1] : null, true);
@@ -56,6 +63,16 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
         ThreadPool.QueueUserWorkItem(_ => { try { LimpiarDescargas(); } catch (Exception) { } });   // restos de actualizaciones (Actualizar.cs)
 
         var icono = aviso = new NotifyIcon { Icon = Icono(), Text = "Surface Dual", Visible = true };
+        try   // tras una actualización, la Bandeja nueva lo dice (el cierre de la ventana de pasos no se ve con ella oculta)
+        {
+            const string kv = @"HKEY_CURRENT_USER\Software\SurfaceDual";
+            string antes = Microsoft.Win32.Registry.GetValue(kv, "VersionVista", null) as string;
+            bool cambio = antes != VersionInstalada && VersionInstalada != "?";
+            if (cambio) Microsoft.Win32.Registry.SetValue(kv, "VersionVista", VersionInstalada);
+            if (cambio && antes != null)
+                icono.ShowBalloonTip(8000, "Surface Dual", Idioma.T("Surface Dual se actualizó a la versión " + VersionInstalada + ". Sus apps y datos de Android siguen igual.", "Surface Dual was updated to version " + VersionInstalada + ". Your Android apps and data are unchanged."), ToolTipIcon.Info);
+        }
+        catch (Exception ex) { Trace.WriteLine("versión: " + ex.Message); }
         var menu = new ContextMenuStrip();
         menu.Items.Add(Idioma.T("Abrir Android", "Open Android"), null, (s, e) => Entrar());
         menu.Items.Add(Idioma.T("Apagar Android", "Shut down Android"), null, (s, e) => Apagar());
@@ -109,10 +126,27 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
             {
                 try
                 {
-                    Process.Start(new ProcessStartInfo("powershell", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden " + a)
-                        { WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true }).WaitForExit();
+                    // El error se recoge para decírselo al usuario: con las ventanas ocultas, un fallo de iniciar.ps1 no se veía en ningún sitio.
+                    // Lectura asíncrona y WaitForExit(ms): no esperan al cierre del pipe, que los procesos hijos que deja vivos heredan (ReadToEnd no volvería).
+                    var err = new System.Text.StringBuilder(); var eof = new ManualResetEventSlim();
+                    var psi = new ProcessStartInfo("powershell", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden " + a)
+                        { WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true };
+                    using (var p = Process.Start(psi))
+                    {
+                        p.ErrorDataReceived += (s, e) => { if (e.Data == null) eof.Set(); else lock (err) err.AppendLine(e.Data); };
+                        p.BeginErrorReadLine();
+                        p.WaitForExit(0x7FFFFFFE); eof.Wait(1000);   // las últimas líneas aún pueden venir en camino (Gemini)
+                        // exit 1 sin texto = iniciar.ps1 ya avisó él mismo (actualización en curso): no se repite
+                        string txt; lock (err) txt = err.ToString();
+                        if (p.ExitCode != 0 && a.Contains("iniciar.ps1") && txt.Trim() != "")
+                        {
+                            string f = Path.Combine(Path.GetTempPath(), "surfacedual_error_" + Guid.NewGuid().ToString("N") + ".txt");   // uno por fallo: el aviso abierto no se pisa
+                            File.WriteAllText(f, DateTime.Now.ToString("o") + "\r\n" + txt);
+                            ErrorAlEntrar(f);
+                        }
+                    }
                 }
-                catch { }
+                catch (Exception ex) { Trace.WriteLine("script: " + ex.Message); }
                 Interlocked.Decrement(ref pendientes);
             }
         }) { IsBackground = true }.Start();
@@ -334,15 +368,17 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
         bool respondida;
         readonly CheckBox recordar;
         System.Windows.Forms.Timer limite;   // parado al responder: ni un tic más tras cerrarse (la ventana TOPMOST no sobrevive a su respuesta)
-        protected override bool ShowWithoutActivation { get { return true; } }
+        bool teclado;   // confirmaciones del panel (Panel.cs): toman el foco y responden a Intro y Esc, como el MessageBox que sustituyen
+        protected override bool ShowWithoutActivation { get { return !teclado; } }
+        protected override bool ProcessCmdKey(ref Message m, Keys k) { if (teclado && (k == Keys.Enter || k == Keys.Escape)) { Responder(k == Keys.Enter); return true; } return base.ProcessCmdKey(ref m, k); }
         protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x8; return p; } }   // WS_EX_TOPMOST
 
         // aviso = true: sin "Recordar mi elección" y 60 s para leerlo (aviso de versión nueva).
-        public static void Mostrar(string titulo, string texto, string si, string no, Action<bool, bool> fin, bool aviso = false)
+        public static void Mostrar(string titulo, string texto, string si, string no, Action<bool, bool> fin, bool aviso = false, bool urgente = false, bool teclado = false)
         {
-            if (aviso && actual != null) return;   // no tapa una pregunta del teclado: el aviso vuelve en la próxima sesión
+            if (aviso && !urgente && actual != null) return;   // no tapa una pregunta del teclado: el aviso vuelve en la próxima sesión
             if (actual != null) { actual.recordar.Checked = false; actual.Responder(false); }   // sustituida: no cuenta como respuesta ni se recuerda
-            actual = new Pregunta(titulo, texto, si, no, fin, aviso);
+            actual = new Pregunta(titulo, texto, si, no, fin, aviso) { teclado = teclado };
             actual.Show();
         }
 
@@ -382,16 +418,23 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
             recordar = new CheckBox { Visible = !aviso, Text = Idioma.T("Recordar mi elección", "Remember my choice"), Font = fTexto, ForeColor = tinta, Bounds = new Rectangle(margen, y, ancho - 2 * margen, px(24)) };
             Controls.Add(recordar);
             var zonaPie = new Panel { BackColor = pie, Bounds = new Rectangle(0, alto - altoPie, ancho, altoPie) };
-            int anchoBoton = (ancho - 2 * margen - px(8)) / 2, yb = (altoPie - altoBoton) / 2;
+            int anchoBoton = no == null ? ancho - 2 * margen : (ancho - 2 * margen - px(8)) / 2, yb = (altoPie - altoBoton) / 2;   // no == null: aviso con un solo boton
             var bSi = new Boton(si, acento, Color.White, px(4), fTexto) { Bounds = new Rectangle(margen, yb, anchoBoton, altoBoton) };
-            var bNo = new Boton(no, claro ? Color.FromArgb(0xFB, 0xFB, 0xFB) : Color.FromArgb(0x37, 0x37, 0x37), tinta, px(4), fTexto,
+            var bNo = new Boton(no ?? "", claro ? Color.FromArgb(0xFB, 0xFB, 0xFB) : Color.FromArgb(0x37, 0x37, 0x37), tinta, px(4), fTexto,
                                 claro ? Color.FromArgb(0xE5, 0xE5, 0xE5) : Color.FromArgb(0x45, 0x45, 0x45))
                       { Bounds = new Rectangle(margen + anchoBoton + px(8), yb, anchoBoton, altoBoton) };
             bSi.Click += (s, ev) => Responder(true);
             bNo.Click += (s, ev) => Responder(false);
-            zonaPie.Controls.Add(bSi); zonaPie.Controls.Add(bNo); Controls.Add(zonaPie);
-            limite = new System.Windows.Forms.Timer { Interval = aviso ? 60000 : 15000 };
-            limite.Tick += (s, e) => { limite.Stop(); recordar.Checked = false; Responder(false); };   // sin respuesta: se queda y no se recuerda
+            zonaPie.Controls.Add(bSi); if (no != null) zonaPie.Controls.Add(bNo); Controls.Add(zonaPie);
+            // Cuenta atrás visible en el botón "no" (la pregunta del teclado se cierra sola a los 15 s y no se veía cuándo).
+            int resto = aviso ? 60 : 15;
+            if (!aviso) bNo.Text = no + " (" + resto + ")";
+            limite = new System.Windows.Forms.Timer { Interval = 1000 };
+            limite.Tick += (s, e) =>
+            {
+                if (--resto > 0) { if (!aviso) { bNo.Text = no + " (" + resto + ")"; bNo.Invalidate(); } return; }
+                limite.Stop(); recordar.Checked = false; Responder(false);   // sin respuesta: se queda y no se recuerda
+            };
             limite.Start();
         }
 
@@ -441,6 +484,20 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
             Close();
             fin(aceptar, r);
         }
+    }
+
+    // Aviso con el mismo estilo que las preguntas (un botón; con "detalle", un segundo "Ver detalles" que abre ese archivo).
+    // texto: título, salto de línea y explicación sin jerga. Desde cualquier hilo.
+    static void Avisar(string texto, string detalle = null)
+    {
+        EnUi(() => Pregunta.Mostrar("Surface Dual", texto, detalle != null ? Idioma.T("Ver detalles", "See details") : Idioma.T("Entendido", "OK"),
+            detalle != null ? Idioma.T("Cerrar", "Close") : null,
+            (si, _) => { if (si && detalle != null) try { Process.Start("notepad.exe", "\"" + detalle + "\""); } catch (Exception) { } }, true, true));
+    }
+    static void ErrorAlEntrar(string archivo)
+    {
+        Avisar(Idioma.T("No se pudo pasar a Android\nAndroid no arrancó y Windows sigue como estaba. Cierre programas pesados y vuelva a intentarlo; si sigue igual, pulse «Ver detalles» y envíenos ese archivo.",
+            "Could not switch to Android\nAndroid did not start and Windows is as it was. Close heavy programs and try again; if it keeps happening, press \"See details\" and send us that file."), archivo);
     }
 
     static void Apagar() { Script("apagar.ps1"); }   // apagado ordenado; libera su memoria

@@ -5,8 +5,9 @@
 # Uso (WSL root, lo llama preparar.sh):  graficos.sh <dir del vendor> <salida.erofs>
 set -e
 V=$1; SAL=$2; F=$(cd "$(dirname "$0")" && pwd); RA=$(dirname "$F"); R=/tmp/rutaa; M=/opt/mesa26/build
+. "$F/paso.sh"
 G=/opt/fase4/graficos; rm -rf $G; mkdir -p $G
-bash "$RA/fase1/correr.sh" >/dev/null   # libs glibc adaptadas a Bionic y la capa libglibcshim (con las sd_*)
+sd_paso correr "$RA/fase1/correr.sh"   # libs glibc adaptadas a Bionic y la capa libglibcshim (con las sd_*)
 
 # Autocomprobación de la redirección de rutas del shim (misma función que compila correr.sh).
 { echo '#include <stdio.h>'; echo '#include <stdlib.h>'; echo '#include <string.h>'; echo '#include <limits.h>'; echo '#include <assert.h>'
@@ -55,7 +56,7 @@ patchelf --set-soname libEGL_mesa.so $G/libEGL_mesa.so; patchelf --set-soname li
 for n in $(ls $G); do setfattr -n security.selinux -v u:object_r:same_process_hal_file:s0 $G/$n; done
 setfattr -n security.selinux -v u:object_r:same_process_hal_file:s0 $G
 # Gralloc propio sobre D3D12 (hal/gralloc): reemplaza al allocator y al mapper "ranchu" (memoria de QEMU).
-bash "$F/hal/compilar.sh" >/dev/null
+sd_paso hal "$F/hal/compilar.sh"
 AL=android.hardware.graphics.allocator-service.ranchu; HWC=android.hardware.graphics.composer3-service.ranchu
 cp /opt/fase4/hal/$AL /opt/fase4/hal/$HWC /opt/fase4/hal/mapper.ranchu.so $G/
 setfattr -n security.selinux -v u:object_r:same_process_hal_file:s0 $G/mapper.ranchu.so
@@ -69,7 +70,7 @@ cp /opt/fase4/hal/sdsonda $G/
 setfattr -n security.selinux -v u:object_r:hal_graphics_composer_default_exec:s0 $G/sdsonda
 # Vídeo por la GPU de la VM (Codec2 c2.surfacedual.*): driver VA de Mesa d3d12, libva y el servicio, que sustituye al
 # de goldfish (mismo .rc, misma instancia "default" del manifiesto; dominio mediacodec).
-bash "$F/video/compilar_android.sh" >/dev/null; bash "$F/hal/codec2/compilar.sh" >/dev/null 2>&1
+sd_paso video "$F/video/compilar_android.sh"; sd_paso codec2 "$F/hal/codec2/compilar.sh"
 C2=android.hardware.media.c2-service.surfacedual
 cp /opt/fase4/video/d3d12_drv_video.so /opt/fase4/video/inst/lib/libva.so /opt/fase4/video/inst/lib/libva-drm.so $G/
 for n in d3d12_drv_video.so libva.so libva-drm.so; do setfattr -n security.selinux -v u:object_r:same_process_hal_file:s0 $G/$n; done

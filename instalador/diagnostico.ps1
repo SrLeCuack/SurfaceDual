@@ -123,6 +123,11 @@ Guardar 'eventos_hyperv.txt' @(
 )
 Guardar 'eventos_programas.txt' (Eventos @{ LogName = 'Application'; Level = 1, 2 } | Where-Object { $_ -match 'VisorVM|Bandeja|HvAudio|HvCamara|HvSensores|HvCarpetas|HvMdns|HvPuente' })
 
+# Registro del armado de Android (instalador/armado.log y registros/*.log de cada paso de compilación; issue #12).
+$carpetasArmado = @($PSScriptRoot; if ($hecho.Destino) { Join-Path $hecho.Destino 'instalador' }) | Select-Object -Unique   # el paquete descomprimido y la carpeta instalada
+foreach ($f in $carpetasArmado | ForEach-Object { Get-Item "$_\armado.log", "$_\registros\*.log" -ErrorAction SilentlyContinue }) {
+  $nArmado++; Guardar ("armado${nArmado}_" + $f.Name) (Get-Content $f.FullName -Tail 400 -Encoding UTF8 -ErrorAction SilentlyContinue)
+}
 Di (T '  Registros de Surface Dual...' '  Surface Dual logs...')
 foreach ($f in Get-Item "$Temporal\surfacedual_*.log", "$Temporal\visorvm_tiempos.log" -ErrorAction SilentlyContinue) {
   Guardar ("log_" + $f.Name) (Get-Content $f.FullName -Tail 2000 -ErrorAction SilentlyContinue)
