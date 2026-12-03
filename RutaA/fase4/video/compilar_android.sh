@@ -81,6 +81,15 @@ grep -q "SurfaceDual: winsys nulo" src/gallium/auxiliary/pipe-loader/pipe_loader
   's/#if !DETECT_OS_ANDROID\n(      \{\n         \.name = "null",)/#if 1   \/\/ SurfaceDual: winsys nulo también en Android (VA)\n$1/g' \
   src/gallium/auxiliary/pipe-loader/pipe_loader_sw.c
 grep -q "SurfaceDual: winsys nulo" src/gallium/auxiliary/pipe-loader/pipe_loader_sw.c
+# Mesa 26.3.1: vl_create_proc (VPP de VA) no pone pipe_video_codec.flush y d3d12 pide REQUIRES_FLUSH_ON_END_FRAME=1 para PROCESSING:
+# vlVaEndPicture llama a flush=NULL (SIGSEGV en el primer cuadro del VPP del Codec2; el volcado de debuggerd choca con seccomp y el
+# HAL muere con SIGSYS). Con 25.2.8 no habia vl_proc. Reenvia a main->flush si existe (el compositor ya vuelca en su end_frame).
+# F7/plan/video_sigsys.md. Quitar si upstream lo arregla.
+grep -q "SurfaceDual: flush" src/gallium/auxiliary/vl/vl_proc.c || perl -0pi -e \
+  's/(struct pipe_video_codec \*\nvl_create_proc\()/static void   \/\/ SurfaceDual: flush\nproc_flush(struct pipe_video_codec *codec)\n{\n   struct vl_proc *proc = (struct vl_proc *)codec;\n   if (proc->main->flush)\n      proc->main->flush(proc->main);\n}\n\n$1/; s/(   proc->b\.end_frame = proc_end_frame;\n)/$1   proc->b.flush = proc_flush;\n/' \
+  src/gallium/auxiliary/vl/vl_proc.c
+grep -q "proc->b.flush = proc_flush" src/gallium/auxiliary/vl/vl_proc.c
+grep -q "SurfaceDual: flush" src/gallium/auxiliary/vl/vl_proc.c   # las dos ediciones o ninguna
 # shortcut: Mesa 26 solo compila u_blitter/NIR (los usa d3d12 con gráficos, como en 25) si hay GL, Vulkan o un
 # codificador, así que va h264enc aunque el Codec2 no codifica; quitarlo si upstream separa esa condición.
 if [ ! -f $M/build/build.ninja ]; then

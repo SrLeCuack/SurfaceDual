@@ -53,6 +53,8 @@ public class Agente {
         if (a.length == 1 && a[0].equals("--ayudante")) { ayudante(); return; }
         if (a.length == 2 && a[0].equals("--tecla")) { System.out.println("tecla=" + tecla(Integer.parseInt(a[1]))); return; }   // prueba desde adb
         if (a.length == 1 && a[0].equals("--oir")) { oirUbicacion(); Thread.sleep(120000); return; }   // prueba desde adb: mirar logcat -s agente
+        if (a.length == 2 && a[0].equals("--ventana")) { escritorio = enEscritorio(); ventana(a[1]); return; }   // prueba desde adb (modo escritorio puesto)
+        if (a.length == 1 && a[0].equals("--autoprueba-escritorio")) { autopruebaEscritorio(); return; }
         if (a.length == 1 && a[0].equals("--vigilar")) { oirVentanas(); vigilarTareas(); Thread.sleep(3600000); return; }   // prueba desde adb: mirar logcat -s agente
         boolean servidor = a.length > 0 && a[0].equals("--escuchar");
         String host = servidor ? "" : (a.length > 0 ? a[0] : "10.0.3.2");
@@ -103,7 +105,8 @@ public class Agente {
                 + "else [ \"$c\" = 213 ] && wm density reset; for s in $k; do [ \"$(settings get global $s)\" = 0.5 ] && settings delete global $s; done; fi; true");
         } catch (Exception e) { Log.w(TAG, "modo compatible", e); }
         sh("appops set com.surfacedual.launcher MANAGE_EXTERNAL_STORAGE allow; appwidget grantbind --package com.surfacedual.launcher --user 0; "
-                + "[ \"$(settings get secure surfacedual_tema)\" = null ] && { cmd uimode night yes; settings put secure surfacedual_tema 1; }");
+                + "[ \"$(settings get secure surfacedual_tema)\" = null ] && { cmd uimode night yes; settings put secure surfacedual_tema 1; }; "
+                + "[ \"$(settings get secure enabled_print_services)\" = null ] && settings put secure enabled_print_services com.surfacedual.launcher/com.surfacedual.launcher.Imprimir");
         // 29/11: en Android 17 "cmd appwidget" no tiene comandos (grantbind no hacía nada) y el widget de YouTube Music no salía solo: se concede por binder.
         try { Object w = servicio("appwidget", "com.android.internal.appwidget.IAppWidgetService");
             w.getClass().getMethod("setBindAppWidgetPermission", String.class, int.class, boolean.class).invoke(w, "com.surfacedual.launcher", 0, true);
@@ -118,6 +121,7 @@ public class Agente {
         } catch (Exception e) { Log.w(TAG, "asistente", e); } });
         asistente.setDaemon(true); asistente.start();
         sh("settings put global enable_freeform_support 1 && settings put global force_resizable_activities 1 && settings put global override_desktop_mode_features 1 && setprop persist.wm.debug.desktop_mode_enforce_device_restrictions false");
+        try { escritorio = enEscritorio(); } catch (Exception e) { Log.w(TAG, "escritorio al arrancar", e); }   // el modo de la pantalla sobrevive a reiniciar el agente
         if (!servidor) {
             Thread lapiz = new Thread(() -> pluma(host));
             lapiz.setDaemon(true);
@@ -203,7 +207,9 @@ public class Agente {
             for (int b; (b = in.read()) >= 0; ) {
                 if (b == '\n') {
                     String t = l.toString("UTF-8");
-                    if (!descartar) try { aplicar(t.trim()); } catch (Exception e) { Log.w(TAG, "fallo al aplicar " + t.split(" ")[0], e); }
+                    if (!descartar && t.startsWith("rueda ")) try { rueda(t.trim()); } catch (Exception e) { Log.w(TAG, "rueda", e); }
+                    else if (!descartar) { final int g = t.startsWith("escritorio ") ? pedidosEscritorio.incrementAndGet() : 0;   // la intención cuenta al llegar, no al salir de la cola
+                        HUECOS.acquireUninterruptibly(); ORDENES.execute(() -> { try { if (g == 0) aplicar(t.trim()); else if (g == pedidosEscritorio.get()) { genLinea = g; aplicar(t.trim()); } else Log.i(TAG, "escritorio: sustituida en la cola"); } catch (Exception e) { Log.w(TAG, "fallo al aplicar " + t.split(" ")[0], e); } finally { HUECOS.release(); } }); }
                     l.reset(); descartar = false;
                 } else if (!descartar) {
                     l.write(b);
@@ -215,7 +221,8 @@ public class Agente {
         finally {
             synchronized (cerrojo) { if (sesion == s) { sesion = null; sincronizado = false; pendientes.clear(); } }
             try { s.close(); } catch (IOException e) { }
-            alAyudante("sinloc");   // sin Windows no llegan ubicaciones: fuera el proveedor de prueba
+            // Siempre: si ya hubiera otra sesión con su tira, su siguiente mover/soltar la vuelve a abrir (selector pone el empezar); sin cancelar, una tira vieja quedaría abierta.
+            ORDENES.execute(() -> { alAyudante("sinloc"); selector("cancelar,0"); });   // sin visor no llega el "soltar": la tira no se cierra sola; en la cola, tras las ubicaciones pendientes; sin Windows no llegan ubicaciones: fuera el proveedor de prueba
         }
     }
 
@@ -272,6 +279,9 @@ public class Agente {
         }
     }
 
+    // Las órdenes, en su orden y en su hilo: las hay de cientos de ms (cmd battery, dumpsys) y la rueda no puede esperarlas. Con tope: si se atascan, espera la lectura.
+    static final java.util.concurrent.ExecutorService ORDENES = java.util.concurrent.Executors.newSingleThreadExecutor();
+    static final java.util.concurrent.Semaphore HUECOS = new java.util.concurrent.Semaphore(64);
     // Windows -> Android.
     static void aplicar(String l) throws Exception {
         String[] p = l.split(" ");
@@ -282,6 +292,7 @@ public class Agente {
                 boolean lec = lectura();
                 synchronized (cerrojo) { sincronizado = true; encolar("gps", gpsAndroid ? "on" : "off"); if (!asa.isEmpty()) encolar("asa", asa); encolar("isla", isla); if (!giro.isEmpty()) encolar("giro", giro);
                     encolar("lectura", lec ? "on" : "off");   // el visor: 60 Hz y EcoQoS ampliado solo con el modo puesto
+                    encolar("escritorio", escritorio ? "1" : "0");   // el visor: rutas de teclas del modo escritorio
                     if (lec) { ahorroWindows = "on"; encolar("ahorro", "on"); } }
                 if (lec) sh("cmd power set-mode 1");
             }
@@ -291,6 +302,29 @@ public class Agente {
             // READ_CLIPBOARD_IN_BACKGROUND, root no (desensamblado de services.jar, 17/11); la ubicación simulada, igual.
             if (p[0].equals("clip")) synchronized (cerrojo) { clipWindows = p[1]; pendientes.remove("clip"); }
             alAyudante(l);
+        } else if ((p[0].equals("impreso") || p[0].equals("imprerror")) && p[1].matches("[0-9a-f]{12}")) {
+            alLauncher("impreso", p[1] + (p[0].equals("impreso") ? " ok" : " error"));   // Windows ya mando el trabajo a su cola (o no pudo)
+        } else if (p[0].equals("impresoras") && p[1].matches("[0-9a-f]{12}")) {
+            if (lectores.tryAcquire()) new Thread(() -> {
+                try {
+                    String t = leerInterc(p[1], "impresoras.txt", 4096);
+                    if (t != null && t.matches("[^\\x00-\\x09\\x0b-\\x1f\\x7f|=]{1,100}(\\n[^\\x00-\\x09\\x0b-\\x1f\\x7f|=]{1,100}){0,19}")) alLauncher("impresoras", t);
+                } catch (Exception e) { Log.w(TAG, "impresoras", e); }
+                finally { lectores.release(); }
+            }).start();
+        } else if (p[0].equals("continuar") && p[1].matches("[0-9a-f]{12}")) {
+            // "Continuar aqui": Windows dejo el URL en Intercambio/<id>/url.txt; se valida aqui y el launcher enseña la pastilla (Continuar.java).
+            if (lectores.tryAcquire()) new Thread(() -> {
+                try {
+                    String u = leerInterc(p[1], "url.txt", 2000);
+                    if (u != null && u.matches("https?://[^\\s\\x00-\\x1f\\x7f/?#@]{1,300}([/?#][^\\s\\x00-\\x1f\\x7f]*)?")) alLauncher("continuar", u);
+                    new java.io.File(RAIZ_INTERC + "/" + p[1], "url.txt").delete();   // ya leido: no queda el URL en el disco de Windows
+                } catch (Exception e) { Log.w(TAG, "continuar", e); }
+                finally { lectores.release(); }
+            }).start();
+        } else if ((p[0].equals("clipimg") || p[0].equals("clipfiles")) && p[1].matches("[0-9a-f]{12}")) {
+            synchronized (cerrojo) { clipWindows = ""; }   // un solo estado: el mismo texto copiado despues vuelve a pasar
+            alAyudante(l);   // imagen/archivos del portapapeles de Windows: el id apunta a Intercambio\<id> (ver Enlace.cs)
         } else if (p[0].equals("isla") && p[1].matches("toque,[0-9]{1,5}|mantener|izq|der|arriba|abajo")) {
             alLauncher("isla", "gesto " + p[1]);   // toque en la isla compacta que tomó el visor (SystemUI no lo deja pasar)
         } else if (p[0].equals("despierta") && p[1].equals("1")) {
@@ -307,6 +341,11 @@ public class Agente {
                     Log.i(TAG, "despierta: ss=" + rc + " " + t.substring(0, Math.min(300, t.length())));   // lo cortado (o el error)
                 } finally { salida.delete(); }
             } catch (Throwable e) { Log.w(TAG, "despierta: " + e); } }).start();
+            // La pausa no cuenta en elapsedRealtime: la hora de red que guarda Android (currentNetworkTimeClock, time_detector) se quedaba
+            // atrasada lo que duró la pausa (255 s medidos el 2/12; F7/plan/widevine_100.md). Se vuelve a pedir (un paquete NTP).
+            new Thread(() -> { try {
+                for (int i = 0; i < 3 && !sh("cmd network_time_update_service force_refresh").contains("true"); i++) Thread.sleep(10000);   // la red puede tardar en volver
+            } catch (Throwable e) { Log.w(TAG, "despierta: hora " + e); } }).start();
         } else if (p[0].equals("rot") && p[1].matches("0|90|180|270")) {
             // Giro de Windows (sensor de la Surface): Android no tiene acelerómetro en la VM. Con "Girar" de Android encendido se
             // pone la rotación y se deja en libre (sin sensor, libre conserva la última); apagado, Android no gira (como un Pixel).
@@ -393,9 +432,31 @@ public class Agente {
             if (!tecla(android.view.KeyEvent.KEYCODE_CONTEXTUAL_SEARCH)) sh("input keyevent KEYCODE_CONTEXTUAL_SEARCH");   // ~0,3 s más lento
             Log.i(TAG, "circulo");
             new Thread(() -> { try { sh("settings put secure assist_screenshot_enabled 1; settings put secure assist_structure_enabled 1"); } catch (Exception e) { Log.w(TAG, "circulo: " + e); } }).start();
+        } else if (p[0].equals("panel") && p[1].equals("gemini")) {
+            // Tecla Copilot = el asistente por defecto en su capa (como mantener el botón de encendido): KEYCODE_ASSIST -> PhoneWindowManager
+            // launchAssistAction -> VoiceInteractionService elegido (aquí Gemini en la app de Google). Sin asistente, la app Gemini.
+            new Thread(() -> { try {
+                String asistente = sh("settings get secure assistant").trim();
+                if ((asistente.isEmpty() || asistente.equals("null") || !tecla(android.view.KeyEvent.KEYCODE_ASSIST)) && !abrir("com.google.android.apps.bard")) abrir("com.google.android.googlequicksearchbox");
+            } catch (Exception e) { Log.w(TAG, "gemini: " + e); } }).start();
+        } else if (p[0].equals("selector") && p[1].matches("(empezar|mover|soltar|cancelar),-?[0-9]{1,2}(;(empezar|mover|soltar|cancelar),-?[0-9]{1,2})?")) {
+            for (String v : p[1].split(";")) selector(v);   // tres dedos a los lados en el trackpad (la tira la dibuja el launcher); el visor puede juntar un final con lo siguiente
+        } else if (p[0].equals("escritorio") && p[1].matches("[01]")) {
+            escritorio(p[1].equals("1"), genLinea);   // Bandeja ("Modo escritorio Android" / quitar el teclado) por el Visor (generación contada al leerla)
+        } else if (p[0].equals("ventana") && p[1].matches("(izq|der|max|abajo|escritorio|cerrar)(;(izq|der|max|abajo|escritorio|cerrar)){0,3}")) {
+            for (String v : p[1].split(";")) ventana(v);   // el Visor junta hasta 4 seguidas (Alt+F4 dos veces = dos cierres); fuera del modo, nada
+        } else if (p[0].equals("pellizco") && p[1].matches("0\\.[0-9]{1,3}")) {
+            // Pellizco claro (juntar) en el trackpad: solo un aviso al launcher; Android no hace zoom con él.
+            if (!difundir(new android.content.Intent("com.surfacedual.launcher.PELLIZCO").setClassName("com.surfacedual.launcher", "com.surfacedual.launcher.OrdenPanel").putExtra("escala", Float.parseFloat(p[1])), "pellizco"))
+                sh("cmd activity broadcast --receiver-foreground -a com.surfacedual.launcher.PELLIZCO -n com.surfacedual.launcher/.OrdenPanel --ef escala " + p[1]);   // valor ya validado
+        } else if (p[0].equals("panel") && p[1].equals("apps")) {
+            ventanaApps();   // toque de tres dedos en el trackpad
+        } else if (p[0].equals("panel") && p[1].equals("inicio")) {
+            // Tecla Windows sola: al inicio; si ya se está en él, o en modo escritorio, la ventana de apps del launcher (el Inicio de Windows 11).
+            if (!(escritorio || enInicio()) || !ventanaApps()) tecla(android.view.KeyEvent.KEYCODE_HOME);
         } else if (p[0].equals("panel") && p[1].matches("qs|noti|recientes|cajon")) {
             // Gestos que el visor detecta (arriba-derecha = ajustes rápidos, arriba-izquierda = notificaciones, tres dedos o
-            // subir y mantener = recientes, tecla Windows = cajón): los dibuja el launcher (su receptor exige DUMP: root y shell).
+            // subir y mantener = recientes; el cajón ya no tiene tecla): los dibuja el launcher (su receptor exige DUMP: root y shell).
             // Por binder desde este proceso: sin lanzar procesos (instantáneo) y sin pasar descriptores a system_server, que
             // los rechaza de este dominio SELinux ("cmd: Failed transaction": por eso los gestos no abrían nada, 17/11).
             if (!panel(p[1])) sh("cmd activity broadcast -a com.surfacedual.launcher.PANEL -n com.surfacedual.launcher/.OrdenPanel --es cual " + p[1]);
@@ -441,6 +502,187 @@ public class Agente {
         Thread.sleep(150);
         sh("input keyevent 187");
         Log.i(TAG, "split tarea " + id);
+    }
+
+    // Modo escritorio (F7/plan/modo_escritorio_diseno.md §13-§14 y §16 "Implementación: Visor y agente"). Entrar = la pantalla 0 en
+    // desktop-first (las apps que se abren van a ventana); salir = otra vez fullscreen y sacar de la desk cada tarea (volver a
+    // fullscreen no las saca). Nunca moveTaskToDesk: a una desk sin registrar tumba SystemUI (medido 3/12).
+    static final String WMSHELL = "dumpsys activity service SystemUIService WMShell";
+    // Reserva de 48 dp para la Barra (§14.1): el overlay de la sonda que gane la medición (com.surfacedual.overlay.sondarecorte; .sondanav exige reiniciar).
+    // shortcut: null = sin reserva, la Barra tapa 48 dp de la ventana maximizada; poner el paquete cuando el coordinador elija sonda tras medirlas.
+    static final String RESERVA = null;
+    static final Object cerrojoEscritorio = new Object();   // entrar/salir (Visor en ORDENES, launcher en colaLauncher) y ventana(): una a la vez
+    static volatile boolean escritorio;   // lo último observado en WM, no lo pedido
+
+    // Modo de ventanas de la pantalla 0 por binder (lo mismo que "wm get/set-display-windowing-mode", sin lanzar un proceso: ~ms);
+    // si esta build no tuviera los métodos, la orden de shell.
+    static Object wms;
+    static int modoPantalla() throws Exception {
+        try { if (wms == null) wms = servicio("window", "android.view.IWindowManager"); return (Integer) wms.getClass().getMethod("getWindowingMode", int.class).invoke(wms, 0); }
+        catch (NoSuchMethodException e) { return sh("wm get-display-windowing-mode -d 0").contains("freeform") ? 5 : 1; }
+    }
+    static void ponerModoPantalla(int m) throws Exception {
+        try { if (wms == null) wms = servicio("window", "android.view.IWindowManager"); wms.getClass().getMethod("setWindowingMode", int.class, int.class).invoke(wms, 0, m); }
+        catch (NoSuchMethodException e) { sh("wm set-display-windowing-mode -d 0 " + m); }
+    }
+    static boolean enEscritorio() throws Exception { return modoPantalla() == 5; }
+
+    // Una orden a la vez y solo la última: si llega otra mientras una está en curso, la que espera y ya no es la última no se hace
+    // (pulsar 3 veces no encola 3 cambios que se ejecutan tarde). Nunca lanza: quien pide recibe lo observado.
+    static final java.util.concurrent.atomic.AtomicInteger pedidosEscritorio = new java.util.concurrent.atomic.AtomicInteger();
+    static final java.util.concurrent.ExecutorService AVISO_ESCRITORIO = java.util.concurrent.Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "aviso-escritorio"); t.setDaemon(true); return t; });   // avisos al launcher, en orden (daemon: "--orden" no se queda colgado)
+    static int genLinea;   // generación de la línea "escritorio" del Visor que se está aplicando (solo el hilo de ORDENES)
+    static void escritorio(boolean on, int yo) {
+        synchronized (cerrojoEscritorio) {
+            if (yo != pedidosEscritorio.get()) { Log.i(TAG, "escritorio " + (on ? "on" : "off") + ": sustituida por una más nueva"); return; }
+            long t0 = android.os.SystemClock.uptimeMillis(); int n = 0;
+            try {
+                ponerModoPantalla(on ? 5 : 1);
+                if (on != escritorio) minimizadas.clear();   // las de un Win+D de antes no vuelven en otra sesión del modo (repetir "on" las conserva)
+                if (!on) {
+                    StringBuilder ids = new StringBuilder();
+                    for (Object t : vivas()) if (enDesk(t)) { ids.append(' ').append(t.getClass().getField("taskId").getInt(t)); n++; }
+                    // Todas a la vez (un dumpsys por tarea, en paralelo; cada una por su lado: una que falle no deja a las demás dentro). Solo enteros de getTasks.
+                    // timeout 4 en cada hijo: al vencer, ninguno sigue sacando tareas tras la respuesta (sh() solo mata al sh padre).
+                    if (n > 0) sh("for i in" + ids + "; do timeout 4 " + WMSHELL + " desktopmode moveTaskOutOfDesk $i >/dev/null 2>&1 & done; wait", 5);
+                    int quedan = 0; for (Object t : vivas()) if (enDesk(t)) quedan++;
+                    if (quedan > 0) Log.w(TAG, "escritorio off: " + quedan + " tareas siguen en la desk");   // el modo ya es fullscreen: las apps nuevas abren a pantalla completa
+                }
+                if (RESERVA != null) sh("cmd overlay " + (on ? "enable " : "disable ") + RESERVA);
+            } catch (Exception e) { Log.w(TAG, "escritorio " + (on ? "on" : "off") + ": " + e); }
+            finally { anunciarEscritorio(); }   // también si algo falló: Visor y launcher muestran lo que hay, no lo pedido
+            Log.i(TAG, "escritorio " + (on ? "on" : "off") + ": " + (android.os.SystemClock.uptimeMillis() - t0) + " ms, " + n + " tareas sacadas");
+        }
+    }
+    static void anunciarEscritorio() {
+        try { escritorio = enEscritorio(); } catch (Exception x) { Log.w(TAG, "escritorio: sin leer el modo: " + x); }   // si no se puede leer, lo último visto: la respuesta llega igual
+        boolean e = escritorio;
+        synchronized (cerrojo) { encolar("escritorio", e ? "1" : "0"); }
+        // Barra y botón de ajustes rápidos: todos los avisos (binder y su respaldo por shell) en un solo hilo que lee el estado al enviar y repite
+        // si cambió mientras tanto; el último que llega al launcher es siempre el estado actual (un "on" lento no pisa un "off" posterior).
+        AVISO_ESCRITORIO.execute(() -> {
+            for (String v = null; ; ) {
+                String ahora = escritorio ? "on" : "off";
+                if (ahora.equals(v)) return;
+                v = ahora;
+                if (!alLauncher("escritorio", v))
+                    try { sh("cmd activity broadcast --receiver-foreground -a com.surfacedual.launcher.PANEL -n com.surfacedual.launcher/.OrdenPanel --es escritorio " + v); }
+                    catch (Exception x) { Log.w(TAG, "escritorio: al launcher: " + x); }
+            }
+        });
+        if (e) avisarBarra();   // la Barra recién puesta recibe las abiertas
+        Log.i(TAG, "escritorio " + (e ? "on" : "off"));
+    }
+
+    // Tareas vivas de arriba abajo, todas las pantallas (getTasks cambia de firma entre versiones: se rellena por tipos; -1 = cualquier pantalla).
+    static java.util.List<?> vivas() throws Exception {
+        Object atm = atm();
+        for (java.lang.reflect.Method m : atm.getClass().getMethods()) {
+            if (!m.getName().equals("getTasks")) continue;
+            Class<?>[] t = m.getParameterTypes(); Object[] v = new Object[t.length];
+            for (int k = 0; k < t.length; k++) v[k] = t[k] == int.class ? (Object) (k == 0 ? 50 : -1) : t[k] == boolean.class ? (Object) false : null;
+            return (java.util.List<?>) m.invoke(atm, v);
+        }
+        throw new NoSuchMethodException("getTasks");
+    }
+    static Object configVentana(Object t) throws Exception {
+        Object c = t.getClass().getField("configuration").get(t);
+        return c.getClass().getField("windowConfiguration").get(c);
+    }
+    // Ventana de la desk: en ventana libre y colgando de una raíz (la desk o su raíz de minimizadas). Las de "flotar" no tienen raíz.
+    static boolean enDesk(Object t) throws Exception { return entero(configVentana(t), "getWindowingMode") == 5 && t.getClass().getField("parentTaskId").getInt(t) > 0; }
+    static boolean maximizada(Object t) throws Exception {
+        Object w = configVentana(t);
+        android.graphics.Rect b = (android.graphics.Rect) w.getClass().getMethod("getBounds").invoke(w), m = (android.graphics.Rect) w.getClass().getMethod("getMaxBounds").invoke(w);
+        return b.width() >= m.width() && b.bottom == m.bottom;   // Meta+= deja (0,48)-(2880,1920) (medido 3/12); una app abierta a (0,48)-(2880,1968) no lo está
+    }
+    // Win+flechas como Windows (Codex): la tecla de AOSP según el estado de la ventana. 0 = nada.
+    static int teclaVentana(String v, boolean maximizada) {
+        switch (v) {
+            case "izq": return android.view.KeyEvent.KEYCODE_LEFT_BRACKET;
+            case "der": return android.view.KeyEvent.KEYCODE_RIGHT_BRACKET;
+            case "max": return maximizada ? 0 : android.view.KeyEvent.KEYCODE_EQUALS;   // Meta+= alterna: ya maximizada, nada
+            case "abajo": return maximizada ? android.view.KeyEvent.KEYCODE_EQUALS : android.view.KeyEvent.KEYCODE_MINUS;   // restaurar; si no, minimizar
+            default: return 0;
+        }
+    }
+    // shortcut: en memoria; si el agente se reinicia, un Win+D posterior no sube las bajadas antes (siguen en la Barra). Guardarla si molesta.
+    static final java.util.ArrayList<Integer> minimizadas = new java.util.ArrayList<>();   // las que bajó "ventana escritorio", de arriba abajo (con cerrojoEscritorio)
+    // Órdenes del Visor en modo escritorio: izq|der|max|abajo (Win+flechas), cerrar (Alt+F4, como la X: removeTask) y escritorio
+    // (Win+D, tres dedos abajo: minimizar todas; otra vez, volver a subirlas, como Windows).
+    static void ventana(String v) throws Exception { synchronized (cerrojoEscritorio) {
+        if (!escritorio) return;   // un "off" del launcher pudo ganar la carrera: fuera del modo, nada
+        java.util.ArrayList<Object> visibles = new java.util.ArrayList<>(); java.util.HashSet<Integer> bajadas = new java.util.HashSet<>(); Object f = null;
+        for (Object t : vivas()) if (enDesk(t)) {
+            if (!t.getClass().getField("isVisible").getBoolean(t)) { bajadas.add(t.getClass().getField("taskId").getInt(t)); continue; }
+            visibles.add(t);
+            if (f == null && t.getClass().getField("isFocused").getBoolean(t)) f = t;
+        }
+        if (v.equals("escritorio")) {
+            Object atm = atm(); java.lang.reflect.Method traer = atm.getClass().getMethod("startActivityFromRecents", int.class, android.os.Bundle.class);
+            if (visibles.isEmpty()) {   // de abajo arriba: la que estaba enfocada vuelve la última, encima y con el foco
+                int g = pedidosEscritorio.get();
+                for (int i = minimizadas.size() - 1; i >= 0 && g == pedidosEscritorio.get(); i--) if (bajadas.contains(minimizadas.get(i)))   // solo las que siguen bajadas en la desk; un cambio de modo corta
+                    try { traer.invoke(atm, minimizadas.get(i), null); } catch (Exception e) { Log.w(TAG, "ventana escritorio: " + minimizadas.get(i) + ": " + e); }
+                minimizadas.clear(); return;
+            }
+            int g = pedidosEscritorio.get();
+            for (Object t : visibles) {
+                if (g != pedidosEscritorio.get()) break;   // llegó entrar/salir del modo: suelta el cerrojo ya
+                int id = t.getClass().getField("taskId").getInt(t); if (bajar(id, t == f) && !minimizadas.contains(id)) minimizadas.add(id); f = null;
+            }   // sin vaciar: las de un Win+D anterior también vuelven
+            return;
+        }
+        if (f == null) return;   // el foco no está en una ventana (el inicio, la Barra): nada, como Windows en el escritorio
+        if (v.equals("cerrar")) { int id = f.getClass().getField("taskId").getInt(f); android.app.TaskInfo ti = (android.app.TaskInfo) f; android.content.ComponentName cn = ti.baseIntent != null && ti.baseIntent.getComponent() != null ? ti.baseIntent.getComponent() : ti.baseActivity; String pkg = cn == null ? null : cn.getPackageName();
+            if (pkg == null || pkg.equals("com.surfacedual.launcher") || pkg.equals("com.android.systemui")) return;   // nunca el inicio ni SystemUI (ya no están en la desk: por si acaso)
+            atm().getClass().getMethod("removeTask", int.class).invoke(atm(), id); Log.i(TAG, "ventana cerrar " + id); return; }
+        int k = teclaVentana(v, maximizada(f));
+        if (k != 0) combinacion(k);
+    } }
+    // Minimizar una ventana de la desk (Barra: clic en la enfocada). Meta+- solo baja la enfocada: si no lo está, se trae antes al frente.
+    static boolean minimizar(int id) throws Exception { synchronized (cerrojoEscritorio) {
+        if (!escritorio) return false;
+        for (Object t : vivas()) if (t.getClass().getField("taskId").getInt(t) == id)
+            return enDesk(t) && t.getClass().getField("isVisible").getBoolean(t) && bajar(id, t.getClass().getField("isFocused").getBoolean(t));
+        return false;
+    } }
+    static boolean bajar(int id, boolean enfocada) throws Exception {
+        if (!enfocada) {
+            Object atm = atm(); atm.getClass().getMethod("startActivityFromRecents", int.class, android.os.Bundle.class).invoke(atm, id, null);
+            if (!esperar(id, true)) { Log.w(TAG, "minimizar " + id + ": sin foco, se deja"); return false; }   // Meta+- bajaría otra
+        }
+        combinacion(android.view.KeyEvent.KEYCODE_MINUS);
+        return esperar(id, false);
+    }
+    // Hasta 500 ms a que la tarea quede enfocada (foco) o deje de verse (!foco). Las transiciones de WMShell son asíncronas.
+    static boolean esperar(int id, boolean foco) throws Exception {
+        for (int i = 0; i < 10; i++) {
+            Thread.sleep(50);
+            boolean vista = false;
+            for (Object t : vivas()) if (t.getClass().getField("taskId").getInt(t) == id)
+                vista = t.getClass().getField(foco ? "isFocused" : "isVisible").getBoolean(t);
+            if (vista == foco) return true;
+        }
+        return false;
+    }
+    /** Meta+tecla inyectada como "input keycombination META_LEFT <tecla>" (medido 3/12: AOSP ajusta, maximiza y minimiza con ellas). */
+    static void combinacion(int codigo) throws Exception {
+        long t = android.os.SystemClock.uptimeMillis();
+        int meta = android.view.KeyEvent.META_META_ON | android.view.KeyEvent.META_META_LEFT_ON;
+        int[][] pasos = { { android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_META_LEFT, meta }, { android.view.KeyEvent.ACTION_DOWN, codigo, meta },
+                { android.view.KeyEvent.ACTION_UP, codigo, meta }, { android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_META_LEFT, 0 } };
+        for (int[] p : pasos)
+            inyectar(new android.view.KeyEvent(t, android.os.SystemClock.uptimeMillis(), p[0], p[1], 0, p[2], android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    android.view.KeyEvent.FLAG_FROM_SYSTEM, android.view.InputDevice.SOURCE_KEYBOARD));
+    }
+    static void autopruebaEscritorio() {
+        int L = android.view.KeyEvent.KEYCODE_LEFT_BRACKET, R = android.view.KeyEvent.KEYCODE_RIGHT_BRACKET, E = android.view.KeyEvent.KEYCODE_EQUALS, M = android.view.KeyEvent.KEYCODE_MINUS;
+        boolean ok = teclaVentana("izq", false) == L && teclaVentana("izq", true) == L && teclaVentana("der", true) == R
+                && teclaVentana("max", false) == E && teclaVentana("max", true) == 0 && teclaVentana("abajo", true) == E && teclaVentana("abajo", false) == M
+                && teclaVentana("cerrar", false) == 0 && teclaVentana("otra", false) == 0;
+        System.out.println(ok ? "escritorio OK" : "escritorio FALLA");
+        if (!ok) System.exit(1);
     }
 
     // Volumen: el altavoz pasa a "volumen absoluto" (como un BT o un HDMI-CEC): la barra de Android solo informa a quien
@@ -579,6 +821,7 @@ public class Agente {
             for (String l; (l = r.readLine()) != null; ) {
                 String[] m = l.startsWith("mini ") ? l.split(" ") : null;   // respuesta a miniatura(): "mini id hora jpeg|=|-"
                 if (m != null && m.length == 4) { java.util.concurrent.CompletableFuture<String[]> f = minis.get(Integer.parseInt(m[1])); if (f != null) f.complete(m); continue; }
+                if (l.matches("clip(img|files) [0-9a-f]{12}")) { synchronized (cerrojo) { encolar(l.substring(0, l.indexOf(' ')), l.substring(l.indexOf(' ') + 1)); } continue; }
                 if (!l.startsWith("clip ") || l.length() > TOPE_CLIP + 5) continue;
                 String v = l.substring(5);
                 synchronized (cerrojo) { if (v.equals(clipWindows)) continue; clipWindows = v; encolar("clip", v); }
@@ -611,7 +854,10 @@ public class Agente {
             try {
                 android.content.ClipData x = (android.content.ClipData) leer.invoke(cb, SHELL, null, 0, 0);
                 CharSequence c = x == null || x.getItemCount() == 0 ? null : x.getItemAt(0).getText();
-                if (c == null || c.length() == 0) return;
+                android.os.PersistableBundle ex = x == null ? null : x.getDescription().getExtras();
+                if (ex != null && ex.getBoolean("sd.remoto")) { generacion.incrementAndGet(); synchronized (Agente.class) { clipVisto = c == null ? null : c.toString(); } return; }   // lo publico Windows (via launcher): ni eco ni orden de llegada importan
+                if (c == null || c.length() == 0) { if (x != null && x.getItemCount() > 0) { final int g = generacion.incrementAndGet(); COPIAS.execute(() -> aWindows(x, g)); } return; }   // sin texto: imagen o archivos
+                generacion.incrementAndGet();
                 String t = c.toString(), b = java.util.Base64.getEncoder().encodeToString(t.getBytes(StandardCharsets.UTF_8));
                 synchronized (Agente.class) {
                     if (t.equals(clipVisto) || b.length() > TOPE_CLIP) return;
@@ -627,13 +873,24 @@ public class Agente {
             try {
                 if (l.startsWith("clip ")) {
                     String t = new String(java.util.Base64.getDecoder().decode(l.substring(5)), StandardCharsets.UTF_8);
+                    generacion.incrementAndGet();
                     synchronized (Agente.class) { clipVisto = t; }
+                    // Texto e imagen/archivos salen por el mismo camino (el launcher, en orden de llegada): si no, un clip de archivos retrasado pisaria al texto nuevo.
+                    if (alLauncher("cliptxt", l.substring(5))) continue;
                     android.content.ClipData x = android.content.ClipData.newPlainText("Windows", t);
                     // Copia remota: sin la burbuja "copiado" de SystemUI (la respeta con ro.boot.qemu=1, medido 17/11)
                     android.os.PersistableBundle extra = new android.os.PersistableBundle();
                     extra.putBoolean("com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY", true);
+                    extra.putBoolean("sd.remoto", true);
                     x.getDescription().setExtras(extra);
                     poner.invoke(cb, x, SHELL, null, 0, 0);
+                } else if (l.matches("clip(img|files) [0-9a-f]{12}")) {
+                    generacion.incrementAndGet();
+                    synchronized (Agente.class) { clipVisto = null; }   // el mismo texto copiado despues en Android debe poder enviarse
+                    String id = l.substring(l.indexOf(' ') + 1);
+                    deWindows(l.startsWith("clipimg"), id);
+                    // El launcher (dueño del proveedor, no exportado) pone el clip y concede la lectura por URI; el uid shell no puede.
+                    if (!alLauncher("clip", (l.startsWith("clipimg") ? "img " : "files ") + id)) throw new IOException("launcher no acepta el clip");
                 } else if (l.startsWith("loc ")) {
                     int coma = l.lastIndexOf(',');
                     if (!simulando) {   // el proveedor de prueba sustituye al GPS (la VM no tiene) mientras alguien lo pide
@@ -650,6 +907,129 @@ public class Agente {
                     simulando = false;
                 }
             } catch (Exception e) { Log.w(TAG, "ayudante " + l.substring(0, Math.max(0, l.indexOf(' '))), e); }   // sin datos en el registro
+        }
+    }
+
+    // ---- Portapapeles de imágenes y archivos (diseño: F7/plan/integracion_implementacion.md §2). Corre en el ayudante (uid shell).
+    // Windows deja los archivos en Intercambio (9P, RAIZ_INTERC); aquí se copian a /sdcard/.SurfaceDual/<id> (local, legible por el
+    // launcher) y el clip lleva URIs de su ContentProvider (Intercambio.java). Lo de Android va al revés: "content read" (shell
+    // tiene la concesión que da getPrimaryClip) escribe en Intercambio. Todo con topes y sin pasar nombres por una shell.
+    static final String RAIZ_INTERC = "/mnt/vendor/windows/Intercambio", LOCAL_INTERC = "/sdcard/.SurfaceDual",
+            AUT_INTERC = "content://com.surfacedual.launcher.intercambio/";
+    // Un solo trabajador y cola corta: copiar muchas veces seguidas no apila hilos ni disco.
+    static final java.util.concurrent.ExecutorService COPIAS = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(2), new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+    static final java.util.concurrent.atomic.AtomicInteger generacion = new java.util.concurrent.atomic.AtomicInteger();   // sube con cada clip nuevo en cualquier sentido: una copia lenta de imagen no pisa a un texto posterior
+    static final long TOPE_IMAGEN = 20L << 20, TOPE_ARCHIVOS = 50L << 20;
+    static final int MAX_ARCHIVOS = 20;
+
+    static boolean nombreOk(String n) {
+        return n != null && !n.isEmpty() && n.length() <= 200 && n.indexOf('/') < 0 && n.indexOf('\\') < 0 && n.indexOf(':') < 0 && n.indexOf('\0') < 0
+                && !n.equals(".") && !n.equals("..") && !n.endsWith(".") && !n.endsWith(" ");
+    }
+
+    static void deWindows(boolean imagen, String id) throws Exception {
+        java.io.File orig = new java.io.File(RAIZ_INTERC, id), dest = new java.io.File(LOCAL_INTERC, id);
+        java.io.File[] fs = imagen ? new java.io.File[] { new java.io.File(orig, "clip.png") } : orig.listFiles();
+        if (fs == null) throw new IOException("sin archivos");
+        if (fs.length > MAX_ARCHIVOS) throw new IOException("demasiados archivos");   // el conjunto entero o nada
+        java.util.Arrays.sort(fs);
+        java.io.File[] viejos = dest.getParentFile().listFiles();   // en /sdcard solo quedan los 3 clips mas nuevos (la limpieza del launcher es solo al arrancar)
+        if (viejos != null && viejos.length > 3) {
+            java.util.Arrays.sort(viejos, (u, v) -> Long.compare(v.lastModified(), u.lastModified()));
+            for (int i = 3; i < viejos.length; i++) { if (new java.io.File(viejos[i], "trabajo.pdf").exists()) continue; java.io.File[] c = viejos[i].listFiles(); if (c != null) for (java.io.File f : c) f.delete(); viejos[i].delete(); }   // los trabajos de impresion en curso no son clips
+        }
+        dest.mkdirs();
+        int n = 0;
+        long total = 0;
+        for (java.io.File f : fs) {
+            if (!f.isFile() || java.nio.file.Files.isSymbolicLink(f.toPath()) || !nombreOk(f.getName())) continue;
+            total += f.length();
+            if (n >= MAX_ARCHIVOS || total > (imagen ? TOPE_IMAGEN : TOPE_ARCHIVOS)) throw new IOException("demasiado grande");
+            copiar(f, new java.io.File(dest, f.getName()), imagen ? TOPE_IMAGEN : TOPE_ARCHIVOS);
+            n++;
+        }
+        if (n == 0) throw new IOException("vacío");
+    }
+
+    // Copia contando los bytes que de verdad pasan; si se pasa del tope borra el destino y falla.
+    static void copiar(java.io.File o, java.io.File d, long max) throws IOException {
+        long n = 0;
+        try (java.io.InputStream in = new java.io.FileInputStream(o); java.io.OutputStream out = new java.io.FileOutputStream(d)) {
+            byte[] b = new byte[65536];
+            for (int k; (k = in.read(b)) > 0; ) { n += k; if (n > max) throw new IOException("demasiado grande"); out.write(b, 0, k); }
+        } catch (IOException e) { d.delete(); throw e; }
+    }
+
+    static String idNuevo() {
+        byte[] b = new byte[6]; new java.security.SecureRandom().nextBytes(b);
+        StringBuilder r = new StringBuilder(); for (byte x : b) r.append(String.format("%02x", x)); return r.toString();
+    }
+
+    // Una URI de contenido -> archivo en dir. Devuelve false si no es content:// o se pasa de tamaño.
+    // Cuenta los bytes mientras copia: una URI hostil que no acaba no llena el disco (se corta al pasar el tope o a los 30 s).
+    static void vigilar(Process p, int segundos) {   // plazo externo: un "content" que se cuelga sin dar bytes se termina y sus flujos devuelven -1
+        Thread t = new Thread(() -> { try { if (!p.waitFor(segundos, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly(); } catch (InterruptedException e) { p.destroyForcibly(); } });
+        t.setDaemon(true); t.start();
+    }
+
+    static boolean traer(android.net.Uri u, java.io.File dest, long maximo) throws Exception {
+        Process p = new ProcessBuilder("/system/bin/content", "read", "--uri", u.toString()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        vigilar(p, 30);
+        long fin = System.currentTimeMillis() + 30000, n = 0; boolean bien = true;
+        try (java.io.InputStream in = p.getInputStream(); java.io.OutputStream out = new java.io.FileOutputStream(dest)) {
+            byte[] b = new byte[65536];
+            for (int k; (k = in.read(b)) > 0; ) {
+                n += k;
+                if (n > maximo || System.currentTimeMillis() > fin) { bien = false; break; }
+                out.write(b, 0, k);
+            }
+        } finally { if (!bien) p.destroyForcibly(); }
+        bien = bien && p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0;   // si lo mato el plazo no sale 0: no se acepta un archivo cortado
+        if (!bien) dest.delete();
+        return bien && n > 0;
+    }
+
+    static String nombreDe(android.net.Uri u, int i) {
+        Process p = null;
+        try {
+            p = new ProcessBuilder("/system/bin/content", "query", "--uri", u.toString(), "--projection", "_display_name").redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            vigilar(p, 10);
+            byte[] b = new byte[4096]; int n = 0, k;   // solo el principio de la salida: una URI hostil no llena la memoria
+            try (java.io.InputStream in = p.getInputStream()) { while (n < b.length && (k = in.read(b, n, b.length - n)) > 0) n += k; }
+            String o = new String(b, 0, n, StandardCharsets.UTF_8);
+            int q = o.indexOf("_display_name=");
+            if (q >= 0) { String s = o.substring(q + 14).split("\n")[0].trim().replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_"); if (nombreOk(s)) return s; }
+        } catch (Exception e) { }
+        finally { if (p != null) p.destroyForcibly(); }
+        return "archivo" + i;
+    }
+
+    // Copia lo que Android acaba de copiar (imagen o archivos) a Intercambio y avisa a Windows con el id. Ignora lo que puso Windows.
+    static void aWindows(android.content.ClipData x, int g) {
+        String id = idNuevo(); java.io.File d = new java.io.File(RAIZ_INTERC, id);
+        try {
+            boolean imagen = x.getItemCount() == 1 && x.getDescription().hasMimeType("image/*");   // varias fotos o una mezcla viajan como archivos
+            if (x.getItemCount() > MAX_ARCHIVOS) return;   // el conjunto entero o nada
+            long total = 0; int n = 0;
+            for (int i = 0; i < x.getItemCount() && n < MAX_ARCHIVOS; i++) {
+                android.net.Uri u = x.getItemAt(i).getUri();
+                if (u == null || !"content".equals(u.getScheme())) continue;
+                if (u.toString().startsWith(AUT_INTERC)) return;   // eco de lo que puso Windows
+                d.mkdirs();
+                String nm = imagen ? "clip.png" : nombreDe(u, i); java.io.File f = new java.io.File(d, nm);
+                for (int k = n; f.exists(); k++) f = new java.io.File(d, k + "_" + nm);   // repetido: prefijo hasta hallar un nombre libre
+                if (!traer(u, f, (imagen ? TOPE_IMAGEN : TOPE_ARCHIVOS) - total)) throw new IOException("demasiado grande o ilegible");
+                total += f.length(); n++;
+                if (imagen) break;
+            }
+            if (n == 0) return;
+            if (g != generacion.get()) throw new IOException("obsoleto");   // llego un clip mas nuevo mientras se copiaba
+            synchronized (Agente.class) { clipVisto = null; System.out.println((imagen ? "clipimg " : "clipfiles ") + id); System.out.flush(); }
+        } catch (Exception e) {
+            Log.w(TAG, "clip archivos", e);
+            java.io.File[] fs = d.listFiles(); if (fs != null) for (java.io.File f : fs) f.delete();
+            d.delete();
         }
     }
 
@@ -751,11 +1131,13 @@ public class Agente {
         } else if (p[0].equals("dormir") && p.length == 1) {
             sh("input keyevent 223");   // KEYCODE_SLEEP
             Log.i(TAG, "dormir");
+        } else if (p[0].equals("discover") && p.length == 2 && p[1].matches("[01]")) {
+            discoverAbierto = p[1].equals("1");   // (la racha es solo del hilo lector) el launcher avisa: la superposición de Google (Discover) está abierta del todo o no
         } else if (p[0].equals("tareas") && p.length == 1) {
-            return " " + tareas();
+            return " " + tareas(true);
         } else if (p[0].equals("minis") && (p.length == 1 || p.length == 2 && p[1].matches("[A-Za-z0-9_.,]+"))) {
             // "minis [paquetes que el launcher ya tiene en disco]": responde " paquete:jpeg-base64 ..." con las nuevas
-            return minis(tareas(), p.length == 2 ? java.util.Arrays.asList(p[1].split(",")) : java.util.Collections.emptyList());
+            return minis(tareas(false), p.length == 2 ? java.util.Arrays.asList(p[1].split(",")) : java.util.Collections.emptyList());
         } else if (p[0].equals("cerrar") && p.length == 2 && p[1].matches("[A-Za-z0-9_.]+|\\*")) {
             cerrar(p[1]);
         } else if (p[0].equals("ajuste") && p.length == 3 && p[1].matches("wifi|bt|avion|ahorro") && p[2].matches("on|off")) {
@@ -784,13 +1166,45 @@ public class Agente {
             Log.i(TAG, "tema " + p[1]);
         } else if (p[0].equals("lectura") && p.length == 2 && p[1].matches("on|off")) {
             lectura(p[1].equals("on"));
+        } else if (p[0].equals("imprimir") && p.length == 2 && p[1].matches("[0-9a-f]{12}")) {
+            // Del PrintService del launcher: sus archivos en /sdcard/.SurfaceDual/<id> pasan a Intercambio (9P) y Windows imprime.
+            java.io.File o = new java.io.File("/sdcard/.SurfaceDual", p[1]), d = new java.io.File(RAIZ_INTERC, p[1]);
+            java.io.File pdf = new java.io.File(o, "trabajo.pdf"), txt = new java.io.File(o, "trabajo.txt");
+            boolean encolado = false;
+            try {
+                if (!pdf.isFile() || !txt.isFile() || pdf.length() > TOPE_ARCHIVOS || txt.length() > 1024) return null;
+                synchronized (cerrojo) { if (!sincronizado) return null; }   // sin Windows no se copia nada
+                d.mkdirs();
+                copiar(txt, new java.io.File(d, "trabajo.txt"), 1024);
+                copiar(pdf, new java.io.File(d, "trabajo.pdf"), TOPE_ARCHIVOS);   // contando bytes: el original puede crecer mientras se copia
+                synchronized (cerrojo) { if (!sincronizado) return null; encolar("imprimir", p[1]); encolado = true; }
+            } finally {
+                pdf.delete(); txt.delete(); o.delete();
+                if (!encolado) { new java.io.File(d, "trabajo.pdf").delete(); new java.io.File(d, "trabajo.txt").delete(); d.delete(); }   // lo que no llego a Windows no se queda en Intercambio
+            }   // acepte o rechace, el original no se queda en el almacenamiento de Android
+        } else if (p[0].equals("minimizar") && p.length == 2 && p[1].matches("[0-9]{1,9}")) {
+            if (!minimizar(Integer.parseInt(p[1]))) return null;   // clic en la enfocada de la Barra; sin "ok", el launcher no cambia nada
+        } else if (p[0].equals("escritorio") && p.length == 2 && p[1].matches("on|off")) {
+            escritorio(p[1].equals("on"), pedidosEscritorio.incrementAndGet());   // botón de ajustes rápidos del launcher
+            return " " + (escritorio ? "on" : "off");   // lo observado, no lo pedido
         } else if (p[0].equals("estado") && p.length == 1) {
             String lec = lectura() ? "on" : "off";
-            synchronized (cerrojo) { return " bt=" + btWindows + " wifi=" + wifiWindows + " lectura=" + lec; }
+            synchronized (cerrojo) { return " bt=" + btWindows + " wifi=" + wifiWindows + " lectura=" + lec + " escritorio=" + (escritorio ? "on" : "off"); }
         } else {
             return null;
         }
         return "";
+    }
+
+    static final java.util.concurrent.Semaphore lectores = new java.util.concurrent.Semaphore(4);   // lecturas de Intercambio a la vez: el invitado no apila hilos de root
+
+    /** Lee un archivo regular (sin seguir enlaces) de Intercambio/<id>, de como mucho max bytes; null si no lo es. El invitado controla ese disco. */
+    static String leerInterc(String id, String nombre, int max) throws java.io.IOException {
+        java.nio.file.Path f = java.nio.file.Paths.get(RAIZ_INTERC, id, nombre);
+        if (!java.nio.file.Files.isRegularFile(f, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null;
+        byte[] b = new byte[max + 1]; int n = 0, k;
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(f, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { while (n < b.length && (k = in.read(b, n, b.length - n)) > 0) n += k; }
+        return n > max ? null : new String(b, 0, n, StandardCharsets.UTF_8);
     }
 
     /** Orden de panel al launcher (OrdenPanel) con IActivityManager.broadcastIntentWithFeature: 3 enteros = resultCode, appOp, userId. */
@@ -798,10 +1212,27 @@ public class Agente {
 
     /** Aviso a OrdenPanel del launcher (extra clave=valor) por binder; su permiso DUMP solo lo tienen root y shell. */
     static boolean alLauncher(String clave, String valor) {
+        return difundir(new android.content.Intent("com.surfacedual.launcher.PANEL")
+                .setClassName("com.surfacedual.launcher", "com.surfacedual.launcher.OrdenPanel").putExtra(clave, valor), clave);
+    }
+    /** Ventana de apps del launcher (contrato con él: am broadcast -a com.surfacedual.launcher.VENTANA_APPS -n com.surfacedual.launcher/.OrdenPanel). */
+    static boolean ventanaApps() {
+        // Solo llega a OrdenPanel por componente (receptor del manifiesto protegido con DUMP: root, shell, sistema), en primer plano.
+        if (difundir(new android.content.Intent("com.surfacedual.launcher.VENTANA_APPS").setClassName("com.surfacedual.launcher", "com.surfacedual.launcher.OrdenPanel"), "apps")) return true;
+        try { sh("cmd activity broadcast --receiver-foreground -a com.surfacedual.launcher.VENTANA_APPS -n com.surfacedual.launcher/.OrdenPanel"); return true; } catch (Exception e) { Log.w(TAG, "apps: " + e); return false; }
+    }
+    /** true si lo que tiene el foco es el inicio (tarea HOME), no una app ni Recientes. */
+    static boolean enInicio() {
         try {
-            android.content.Intent i = new android.content.Intent("com.surfacedual.launcher.PANEL")
-                    .setClassName("com.surfacedual.launcher", "com.surfacedual.launcher.OrdenPanel").putExtra(clave, valor)
-                    .addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
+            Object atm = atm(), ti = atm.getClass().getMethod("getFocusedRootTaskInfo").invoke(atm);
+            if (ti == null) return false;
+            Object w = ti.getClass().getField("configuration").get(ti);
+            return entero(w.getClass().getField("windowConfiguration").get(w), "getActivityType") == 2;   // ACTIVITY_TYPE_HOME
+        } catch (Throwable e) { Log.w(TAG, "en inicio: " + e); return false; }
+    }
+    static boolean difundir(android.content.Intent i, String clave) {
+        try {
+            i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
             Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
             for (java.lang.reflect.Method m : am.getClass().getMethods()) {
                 if (!m.getName().equals("broadcastIntentWithFeature")) continue;
@@ -896,6 +1327,9 @@ public class Agente {
     static final Object cerrojoVig = new Object();
     static long vigEvento;   // instante (ms) del último aviso de la pila; 0 = nada pendiente
     static Object vigOyente;
+    static final Object cerrojoBarra = new Object();
+    static long barraEvento;   // instante del último cambio de la pila con el modo puesto; 0 = nada pendiente
+    static void avisarBarra() { synchronized (cerrojoBarra) { barraEvento = ahoraMs(); cerrojoBarra.notifyAll(); } }
     static long ahoraMs() { return System.nanoTime() / 1000000; }
     static int entero(Object o, String m) throws Exception { return (Integer) o.getClass().getMethod(m).invoke(o); }
 
@@ -906,6 +1340,7 @@ public class Agente {
             @Override protected boolean onTransact(int c, Parcel d, Parcel r, int f) throws android.os.RemoteException {   // métodos oneway: cualquiera avisa
                 if (c > 0x00ffffff) return super.onTransact(c, d, r, f);   // INTERFACE/PING/DUMP: del sistema
                 synchronized (cerrojoVig) { vigEvento = ahoraMs(); cerrojoVig.notifyAll(); }
+                if (escritorio) avisarBarra();   // fuera del modo no hay Barra: nada
                 return true;
             }
         });
@@ -922,6 +1357,19 @@ public class Agente {
         h.setDaemon(true);
         h.start();
         Log.i(TAG, "vigilante de pantalla negra activo");
+        Thread b = new Thread(() -> {   // Barra del modo escritorio: "tareas" tras 200 ms sin cambios de la pila (contrato §4)
+            String ultima = "";
+            for (;;) try {
+                long falta;
+                synchronized (cerrojoBarra) { while (barraEvento == 0) cerrojoBarra.wait(); falta = barraEvento + 200 - ahoraMs(); if (falta <= 0) barraEvento = 0; }
+                if (falta > 0) { Thread.sleep(falta); continue; }
+                if (!escritorio) { ultima = ""; continue; }   // salió del modo durante los 200 ms: nada; al volver se manda entera
+                String t = tareas(true);
+                if (!t.equals(ultima) && alLauncher("tareas", t)) ultima = t;
+            } catch (InterruptedException e) { return; } catch (Throwable e) { Log.w(TAG, "barra: " + e); }
+        });
+        b.setDaemon(true);
+        b.start();
     }
 
     /** Tarea enfocada: {taskId, paquete} si es de pantalla completa y normal (no inicio, recientes ni PiP); si no, null. */
@@ -970,16 +1418,74 @@ public class Agente {
         Log.i(TAG, "privacidad: oyendo micrófono y cámara");
     }
 
+    /** Abre la app como al tocar su icono; false si no está o falla. Por componente: un "am start" solo con el paquete exige CATEGORY_DEFAULT. */
+    static boolean abrir(String paquete) {
+        try {
+            return sh("c=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " + paquete + " | tail -n 1); "
+                + "case \"$c\" in */*) am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"$c\" && echo sd_abierta;; esac").contains("sd_abierta");
+        } catch (Exception e) { Log.w(TAG, "abrir " + paquete + ": " + e); return false; }
+    }
+
+    static Object im; static java.lang.reflect.Method inyectar;
+    static synchronized boolean inyectar(android.view.InputEvent e) throws Exception {
+        if (inyectar == null) {
+            im = Class.forName("android.hardware.input.InputManagerGlobal").getMethod("getInstance").invoke(null);
+            inyectar = im.getClass().getMethod("injectInputEvent", android.view.InputEvent.class, int.class);
+        }
+        return (Boolean) inyectar.invoke(im, e, 0);   // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
+    }
+
+    /** Rueda de Windows "rueda x,y,meta v,h" (1/120 de muesca): como "input mouse scroll", a lo que hay en ese punto; sin ratón Android no
+     *  dibuja cursor ni cambia de configuración. */
+    // Discover de Google abierto: es una ventana de Google encima del inicio y el ACTION_SCROLL inyectado va a ella, no al inicio, que no lo
+    // ve (F7/plan/selector_apps.md §1; hipótesis del código, sin medir con dumpsys input: la VM estaba en pausa). Dos dedos hacia la izquierda
+    // (1 muesca horizontal en la racha) = cerrarla como al soltar el dedo; el resto de esa racha no se inyecta. Solo con el inicio enfocado.
+    static volatile boolean discoverAbierto;
+    static int rachaH; static long rachaT;   // solo el hilo lector (rueda)
+    static boolean cerrarDiscover(int v, int h, int meta) {
+        long t = android.os.SystemClock.uptimeMillis();
+        if (t - rachaT > 300) rachaH = 0;   // otra racha
+        rachaT = t;
+        int izquierda = (meta & 4) != 0 ? -h : h;   // sentido de Windows: dedos a la izquierda = h positivo (salvo panel invertido)
+        boolean lateral = Math.abs(h) > Math.abs(v);   // la racha decide; 1,5x por línea dejaba pasar a Google las líneas algo diagonales (F7/plan/dos_dedos_fiable.md P4)
+        if (rachaH < 0) { if (!lateral || izquierda > 0) return lateral; rachaH = 0; }   // consumida: se traga la inercia, no un gesto a la derecha
+        if (!discoverAbierto) { rachaH = 0; return false; }
+        if (!lateral) return false;   // lo vertical se inyecta y no corta la racha
+        if (izquierda <= 0) { rachaH = 0; return false; }   // hacia la derecha: otra cosa
+        rachaH += izquierda;
+        if (rachaH < 120) return false;
+        if (!enInicio()) { rachaH = 0; Log.w(TAG, "discover: inicio sin foco"); return false; }   // no comerse los dos dedos de otra app; sin borrar el aviso: el launcher no lo repite
+        rachaH = -1;
+        ORDENES.execute(() -> { if (!alLauncher("discover", "cerrar")) try { sh("cmd activity broadcast --receiver-foreground -n com.surfacedual.launcher/.OrdenPanel --es discover cerrar"); } catch (Exception e) { Log.w(TAG, "discover: " + e); } });
+        return true;
+    }
+    static void rueda(String l) throws Exception {
+        if (!l.matches("rueda [0-9]{1,5},[0-9]{1,5},[0-9]{1,4} -?[0-9]{1,5},-?[0-9]{1,5}")) return;
+        String[] c = l.substring(6).split("[ ,]");
+        if (cerrarDiscover(Integer.parseInt(c[3]), Integer.parseInt(c[4]), Integer.parseInt(c[2]))) return;
+        android.view.MotionEvent.PointerProperties pp = new android.view.MotionEvent.PointerProperties();
+        pp.toolType = android.view.MotionEvent.TOOL_TYPE_MOUSE; pp.id = 0;   // sin id (-1) InputDispatcher rechazaba TODOS: "invalid pointer id -1" (medido 2/12)
+        android.view.MotionEvent.PointerCoords pc = new android.view.MotionEvent.PointerCoords();
+        pc.x = Integer.parseInt(c[0]); pc.y = Integer.parseInt(c[1]);
+        pc.setAxisValue(android.view.MotionEvent.AXIS_VSCROLL, Integer.parseInt(c[3]) / 120f);
+        pc.setAxisValue(android.view.MotionEvent.AXIS_HSCROLL, Integer.parseInt(c[4]) / 120f);
+        int meta = Integer.parseInt(c[2]);
+        if ((meta & 4) != 0) pc.setAxisValue(android.view.MotionEvent.AXIS_GENERIC_1, 1);   // panel táctil con la dirección invertida en Windows: el launcher saca el sentido de los dedos; las apps no miran este eje
+        long t = android.os.SystemClock.uptimeMillis();
+        android.view.MotionEvent e = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_SCROLL, 1,
+                new android.view.MotionEvent.PointerProperties[]{pp}, new android.view.MotionEvent.PointerCoords[]{pc}, meta & 0x1003 /* Mayús, Alt, Ctrl */, 0, 1, 1, 0, 0,
+                android.view.InputDevice.SOURCE_MOUSE, 0);   // solo MOUSE: con MOUSE|TOUCHSCREEN el cursor queda en NaN y no llega a ninguna ventana (medido); el modo táctil sigue puesto
+        try { inyectar(e); } finally { e.recycle(); }
+    }
+
     /** Pulsa y suelta una tecla inyectándola en el sistema desde este proceso root (sin arrancar "input": instantáneo). */
     static boolean tecla(int codigo) {
         try {
-            Object im = Class.forName("android.hardware.input.InputManagerGlobal").getMethod("getInstance").invoke(null);
-            java.lang.reflect.Method inyectar = im.getClass().getMethod("injectInputEvent", android.view.InputEvent.class, int.class);
             long t = android.os.SystemClock.uptimeMillis();
             for (int a : new int[]{android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP}) {
                 android.view.KeyEvent k = new android.view.KeyEvent(t, t, a, codigo, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
                         android.view.InputDevice.SOURCE_KEYBOARD);
-                if (!(Boolean) inyectar.invoke(im, k, 0)) return false;   // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
+                if (!inyectar(k)) return false;
             }
             return true;
         } catch (Throwable e) { Log.w(TAG, "tecla " + codigo + ": " + e); return false; }
@@ -1088,8 +1594,28 @@ public class Agente {
         return c == null ? null : c.getPackageName();
     }
 
+    // Selector de apps (tres dedos a los lados, como Windows 11): SELECTOR con fase empezar/mover/soltar/cancelar y pasos (acumulado, + = dedos a la
+    // derecha). El visor funde dos órdenes seguidas de la misma clave: si falta "empezar", o el último "mover" antes de soltar (el launcher abre lo
+    // marcado con el último mover), se pone aquí. Receptor: OrdenPanel del launcher (manifiesto, protegido con DUMP; F7/plan/selector_apps.md).
+    static boolean selectorAbierto; static int selectorPasos;   // solo el hilo de ORDENES
+    static void selector(String v) {
+        int k = v.indexOf(','); String fase = v.substring(0, k); int pasos = Integer.parseInt(v.substring(k + 1));
+        boolean fin = fase.equals("soltar") || fase.equals("cancelar");
+        if (!selectorAbierto && fase.equals("cancelar")) return;
+        if (!selectorAbierto && !fase.equals("empezar")) aSelector("empezar", 0);
+        if (fase.equals("soltar") && pasos != selectorPasos) aSelector("mover", pasos);
+        selectorAbierto = !fin;
+        aSelector(fase, pasos);
+    }
+    static void aSelector(String fase, int pasos) {
+        selectorPasos = fase.equals("empezar") ? 0 : pasos;
+        if (difundir(new android.content.Intent("com.surfacedual.launcher.SELECTOR").setClassName("com.surfacedual.launcher", "com.surfacedual.launcher.OrdenPanel").putExtra("fase", fase).putExtra("pasos", pasos), "selector")) return;
+        try { sh("cmd activity broadcast --receiver-foreground -a com.surfacedual.launcher.SELECTOR -n com.surfacedual.launcher/.OrdenPanel --es fase " + fase + " --ei pasos " + pasos); } catch (Exception e) { Log.w(TAG, "selector: " + e); }   // valores validados
+    }
+
     // Recientes propios del launcher (0.e): "tarea:paquete,..." de la más reciente a la más vieja, una por app.
-    static String tareas() throws Exception {
+    // enfocada: ":1" tras la tarea enfocada (la Barra del modo escritorio la marca; minis no la quiere).
+    static String tareas(boolean enfocada) throws Exception {
         Object atm = atm();
         StringBuilder r = new StringBuilder();
         java.util.HashSet<String> vistas = new java.util.HashSet<>();
@@ -1098,6 +1624,7 @@ public class Agente {
             if (pkg == null || pkg.equals("com.surfacedual.launcher") || !vistas.add(pkg)) continue;
             int id = ((android.app.ActivityManager.RecentTaskInfo) o).taskId;
             r.append(r.length() == 0 ? "" : ",").append(id).append(':').append(pkg);
+            if (enfocada && o.getClass().getField("isFocused").getBoolean(o)) r.append(":1");
             if (vistas.size() == 12) break;
         }
         return r.toString();

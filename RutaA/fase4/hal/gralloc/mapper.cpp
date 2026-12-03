@@ -70,7 +70,8 @@ struct EnSerieUmd {
         static std::atomic<Fn> tomarG{nullptr}, soltarG{nullptr};
         if (!soltarG) {
             Fn t = nullptr, u = nullptr;
-            if (void *c = dlopen("libglibcshim.so", RTLD_NOW | RTLD_NOLOAD)) {   // referencia que nunca se suelta
+            // Se carga si aún no está (dispositivo() la trae enseguida): si no, la primera creación del dispositivo iría sin candado.
+            if (void *c = dlopen("libglibcshim.so", RTLD_NOW)) {   // referencia que nunca se suelta
                 t = (Fn)dlsym(c, "sd_umd_lock"); u = (Fn)dlsym(c, "sd_umd_unlock");
             }
             if (!t || !u) {
@@ -90,8 +91,10 @@ struct EnSerieUmd {
 struct Gpu { ID3D12CommandQueue *q = nullptr; ID3D12CommandAllocator *ca = nullptr; ID3D12GraphicsCommandList *cl = nullptr;
              ID3D12Fence *f = nullptr; UINT64 v = 0; };
 Gpu *gpu() {
+    // Antes de la guarda del static, nunca dentro: abrirTextura() llega con el candado tomado y, al revés, se bloqueaban los dos
+    // (c2.android.* sin un cuadro; F7/plan/video_sigsys.md).
+    EnSerieUmd serie;
     static Gpu *g = [] () -> Gpu * {
-        EnSerieUmd serie;
         ID3D12Device *d = sdg::dispositivo();
         auto *x = new Gpu;
         D3D12_COMMAND_QUEUE_DESC qd = {}; qd.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;

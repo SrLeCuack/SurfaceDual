@@ -56,14 +56,14 @@ import java.util.Map;
  * colocar vistas en cada cuadro). Batería: sin animaciones continuas salvo las ondas de la música (12 cuadros/s).
  */
 class Isla {
-    static final int ACENTO = 0xFF60CDFF, TEXTO2 = 0xBFFFFFFF, VERDE = 0xFF34C759, ROJO = 0xFFFF453A;
+    static final int TEXTO2 = 0xBFFFFFFF, VERDE = 0xFF34C759, ROJO = 0xFFFF453A;
     // Prioridad: llamada > navegación > tiempo/alarma > grabación > multimedia > progreso; los avisos breves, encima de todo.
     static final int P_PROGRESO = 1, P_MEDIA = 2, P_GRABAR = 3, P_TIEMPO = 4, P_NAV = 5, P_LLAMADA = 6, P_BREVE = 9;
 
     /** Una actividad en curso. */
     static class Act {
         String clave; int prio; boolean destacada;   // destacada: "Live Update" (aviso promovido de Android 16+)
-        Drawable icono; Bitmap imagen; CharSequence titulo, texto; int color = ACENTO;
+        Drawable icono; Bitmap imagen; CharSequence titulo, texto; int color = Tema.acento;
         long base; boolean crono, cuentaAtras;   // cronómetro: base en tiempo de reloj (Notification.when)
         int progreso = -1;                       // 0..100, -1 sin barra
         boolean ondas;                           // música sonando
@@ -660,7 +660,7 @@ class Isla {
 
     /** Color medio de la carátula (para las ondas y la barra), aclarado si es muy oscuro. */
     static int colorMedio(Bitmap b) {
-        if (b == null) return ACENTO;
+        if (b == null) return Tema.acento;
         Bitmap p = Bitmap.createScaledBitmap(b.getConfig() == Bitmap.Config.HARDWARE ? b.copy(Bitmap.Config.ARGB_8888, false) : b, 1, 1, true);
         int c = p.getPixel(0, 0);
         float[] hsv = new float[3];
@@ -725,7 +725,7 @@ class Isla {
     /** Ondas de la música, con el color de la carátula; se mueven a 12 cuadros/s solo mientras suena y se ve. */
     static class Ondas extends View {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        int color = ACENTO; boolean viva; long t0;
+        int color = Tema.acento; boolean viva; long t0;
         final Runnable paso = new Runnable() { @Override public void run() { invalidate(); if (viva) postDelayed(this, 83); } };
         Ondas(Context c) { super(c); p.setStrokeCap(Paint.Cap.ROUND); }
         void activa(boolean si) { if (si == viva) return; viva = si; removeCallbacks(paso); if (si) post(paso); else invalidate(); }

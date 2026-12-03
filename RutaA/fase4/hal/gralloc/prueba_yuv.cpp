@@ -1,7 +1,7 @@
 // Autocomprobación del YUV del gralloc (T_YUV_GPU) en la VM, con el mapper real: YV12 -> lock/escribir/unlock ->
 // textura RGBA leída de vuelta, colores frente a la fórmula y tiempo por cuadro 1080p. Con "seccomp" corre bajo la lista
 // de syscalls de mediaswcodec (el proceso del códec) e imprime las que faltan: van a vendor/etc/seccomp_policy.
-//   compilar.sh la deja en /opt/fase4/hal/prueba_yuv; adb push a /data/local/tmp y: LD_LIBRARY_PATH=/vendor/lib64 ./prueba_yuv [seccomp]
+//   compilar.sh la deja en /opt/fase4/hal/prueba_yuv; adb push a /data/local/tmp y: LD_LIBRARY_PATH=/vendor/lib64 ./prueba_yuv [seccomp | carrera <ms>]
 #include "mapper.cpp"
 #include <cmath>
 #include <linux/filter.h>
@@ -124,8 +124,23 @@ static int probar(ID3D12Device *d, int FMT, int W, int H, int VUELTAS) {
     return fallos;
 }
 
+// Importar y bloquear enseguida en un proceso recién nacido (c2.android.*): el hilo que calienta la subida y abrirTextura()
+// (ms después) crean a la vez dispositivo y cola; con los candados en orden distinto se bloqueaban para siempre (F7/plan/video_sigsys.md).
+static int carrera(int ms) {
+    alarm(10);
+    calentarSubida(3 << 20);
+    usleep(ms * 1000);
+    Registro r; buffer_handle_t b = handle(-1, -1, 16, 16, 1, 16, 0, sdg::T_D3D12_GPU, 0x33);
+    abrirTextura(b, &r);   // fd inválido: solo interesa que termine
+    std::unique_lock<std::mutex> l(mxU);
+    cvU.wait(l, [] { return !tamCalentando; });
+    puts("CARRERA OK");
+    return !gpu();
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "seccomp")) seccomp();
+    if (argc > 1 && !strcmp(argv[1], "carrera")) return carrera(argc > 2 ? atoi(argv[2]) : 0);
     ID3D12Device *d = sdg::dispositivo();
     if (!d) { printf("FALLO: sin D3D12\n"); return 1; }
     int fallos = probar(d, 0x32315659, 1920, 1080, 30) + probar(d, 0x23, 1280, 720, 5) + probar(d, 0x23, 1918, 1082, 3) +
@@ -140,7 +155,7 @@ int main(int argc, char **argv) {
                 !importBuffer(handle(dup(fd), dup(fd), W, H, 1, S, l.tam, sdg::T_YUV_GPU, 0x33), &b) +   // RGBA como YUV
                 !importBuffer(handle(dup(fd), -1, W, 0, 0x32315659, S, l.tam, sdg::T_MEMFD, 0x33), &b);   // alto 0
     void *p = nullptr;
-    if (importBuffer(handle(dup(fd), -1, W, H, 0x32315659, S, l.tam, sdg::T_MEMFD, 0x33), &b) || !lock(b, 0x3, {0, 0, W, H}, -1, &p)) malos++;
+    if (!importBuffer(handle(dup(fd), -1, W, H, 0x32315659, S, l.tam, sdg::T_MEMFD, 0x33), &b) && !lock(b, 0x3, {0, 0, W, H}, -1, &p)) malos++;
     printf("handles forjados: %s\n", malos ? "ACEPTADOS (MAL)" : "rechazados");
     printf("%s\n", fallos || malos ? "PRUEBA FALLIDA" : "PRUEBA OK");
     return fallos || malos;

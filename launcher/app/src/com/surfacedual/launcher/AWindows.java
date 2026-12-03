@@ -23,6 +23,7 @@ public class AWindows extends TileService {
     static void escuchar(Context c) {
         if (!escuchando.compareAndSet(false, true)) return;
         Context app = c.getApplicationContext();
+        Tema.cargar(app);
         android.net.ConnectivityManager cm = app.getSystemService(android.net.ConnectivityManager.class);
         new Thread(() -> {
             try (ServerSocket ss = new ServerSocket(PUERTO)) {
@@ -46,6 +47,7 @@ public class AWindows extends TileService {
                             for (int b; (b = in.read()) >= 0; ) {
                                 if (b != '\n') { if (l.length() < 96) l.append((char) b); continue; }   // tope: lo que sobra se corta y no casa ("wifi" con SSID de 32 bytes en hex: 78)
                                 if (l.indexOf("tiron ") == 0) Paneles.delVisor(app, l.toString());
+                                else if (l.indexOf("tema ") == 0) Tema.delVisor(app, l.toString());
                                 else if (l.indexOf("wifi ") == 0) Paneles.wifiDelVisor(app, l.toString());
                                 else IslaOyente.delVisor(l.toString());
                                 l.setLength(0);

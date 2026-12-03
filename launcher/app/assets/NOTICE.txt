@@ -1,0 +1,6 @@
+Surface Dual - avisos de terceros
+
+Fluent UI System Icons (Microsoft Corporation), licencia MIT.
+Origen: https://github.com/microsoft/fluentui-system-icons
+Uso: launcher/app/res/drawable/fl_*.xml son conversiones a VectorDrawable de los SVG de launcher/terceros/fluent_icons/.
+El texto completo de la licencia (copyright 2020 Microsoft Corporation) esta en launcher/terceros/fluent_icons/LICENSE.

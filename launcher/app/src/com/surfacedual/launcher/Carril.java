@@ -63,6 +63,12 @@ class Carril extends FrameLayout {
         ir(vx < -v ? pagina + 1 : vx > v ? pagina - 1 : rel > .25f ? pagina + 1 : rel < -.25f ? pagina - 1 : pagina, true);
     }
 
+    /** Deja el gesto en curso sin cambiar de página (entra el segundo dedo de un pellizco). */
+    void cancelar() {
+        if (google) { google = false; ini.discover.terminar(); ini.discover.cerrarSuperposicion(); }
+        else ir(pagina, true);
+    }
+
     void ir(int i, boolean animar) {
         i = Math.max(0, Math.min(getChildCount() - 1, i));
         if (anim != null) anim.cancel();
@@ -72,7 +78,7 @@ class Carril extends FrameLayout {
         if (!animar || desde == destino || getWidth() == 0) scrollTo(destino, 0);
         else {
             anim = ValueAnimator.ofInt(desde, destino);
-            anim.setDuration(Math.max(140, Math.min(260, Math.abs(destino - desde) * 260L / Math.max(1, getWidth()))));
+            anim.setDuration(Math.max(Fluent.RAPIDO, Math.min(Fluent.NORMAL, Math.abs(destino - desde) * Fluent.NORMAL / Math.max(1, getWidth()))));
             anim.setInterpolator(Inicio.DESACELERA);
             anim.addUpdateListener(a -> scrollTo((int) a.getAnimatedValue(), 0));
             anim.start();

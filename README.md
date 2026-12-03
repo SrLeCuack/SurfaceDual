@@ -28,16 +28,62 @@ It is an alternative to Windows Subsystem for Android (WSA), which Microsoft dis
 - **Sound and microphone, cameras, screen rotation and sensors, Windows folders inside Android, and Chromecast.**
 - **Tablet interface:** floating cards for notifications and quick settings, an app side panel, floating windows, split screen
   and Circle to Search.
-- **Trackpad gestures with the keyboard attached:** three fingers down shows the Windows desktop and Android audio keeps
-  playing; three fingers sideways switches between Android and Windows.
-- **Touch gesture with the keyboard detached:** hold three fingers still on the screen for about 0.7 s to switch between
-  Windows and Android, both ways (idea and first version by BeShO-ShO). `HKCU\Software\SurfaceDual`: `GestoDedos` (3, or 0 to
-  turn it off) and `GestoMs` (700).
+- **Trackpad and touch gestures** (see [Gestures and keys](#gestures-and-keys)): with Android in front the whole trackpad
+  belongs to Android (scroll, Recents, app switcher, pinch, all-apps window), and hold three fingers still on the screen for
+  about 0.7 s to switch between Windows and Android (idea and first version by BeShO-ShO). `HKCU\Software\SurfaceDual`:
+  `GestoDedos` (3, or 0 to turn it off) and `GestoMs` (700).
+- **All-apps window** in the style of the Windows 11 Start menu, reorderable folders, right-click = app menu, and a Windows 11
+  look (Microsoft Fluent icons, accent color, 150 ms animations).
+- **Android desktop mode** (optional): app windows and a Windows 11 style taskbar ([details](#android-desktop-mode)).
+- **Streaming:** Crunchyroll, Disney+, HBO Max, Paramount+, Prime Video, YouTube and Apple TV work (tested by the author
+  with his own accounts). Netflix does not ([why](#why-netflix-does-not-work)).
+- **Windows and Android as one computer:** files you delete in Android's shared folders go to the Windows Recycle Bin,
+  images and files travel through the clipboard in both directions, and Android can print to your Windows printers.
 - **Android sees the real hardware:** it reports the Surface's Qualcomm chip (read from Windows, e.g. X1E80100) instead of
   the emulator it was built from, so apps treat it as a real device. For example, the **Google Meet** app uses the real
   microphone and speaker in calls (it used a silent placeholder when it thought it was on an emulator).
 - **Watched boot:** if Android hangs while starting, it restarts by itself.
 - **Production build:** Android is not debuggable; only your own PC can connect to Android, with its key.
+
+## Gestures and keys
+
+**Trackpad, with Android in front** (no trackpad gesture sends you to Windows; with Windows in front the trackpad is Windows'):
+
+| Gesture | What it does |
+|---|---|
+| Two fingers up/down | Scrolls the list under the pointer, with inertia. On the home screen, up opens the app drawer; in the drawer, down at the top closes it |
+| Two fingers left/right | On the home screen, changes page (and opens/closes Discover; with Discover open, left goes back home); elsewhere, scrolls sideways |
+| Three fingers up | Recents (stays open when you lift your fingers) |
+| Three fingers down | Home (the app stays in Recents) |
+| Three fingers left/right | App switcher like Windows 11: a strip of open apps moves one app per ~1.2 cm; lift to open the highlighted one, swipe back to the start and lift to cancel |
+| Three-finger tap | All-apps window |
+| Pinch (fingers together) | Home screen edit mode (spreading does nothing) |
+| Four or five fingers | Nothing |
+
+**Touch screen:** pinch on the home screen = edit mode; **tap twice with two fingers = screenshot** (turn off with
+`HKCU\Software\SurfaceDual\CapturaDosDedos` = 0); hold three fingers still about 0.7 s = switch between Android and Windows.
+
+**Keys, with Android in front:**
+
+| Key | What it does |
+|---|---|
+| Windows | Home; on the home screen, the all-apps window |
+| Windows + Tab | To Windows (Android pauses); from Windows, back to Android instead of Task View (`HKCU\Software\SurfaceDual\WinTab` = 0 turns it off) |
+| Copilot | Android's assistant ("Ask Gemini") |
+| Print Screen, Windows + Shift + S | Android screenshot (F8 with Fn is unchanged) |
+
+## Android desktop mode
+
+Open quick settings and press **Desktop mode** (it then reads **Exit desktop mode**). Apps open in windows you can move,
+resize, minimize, maximize and close, with a taskbar at the bottom: **Start** (all-apps window), pinned apps (right-click or
+long-press an app and choose **Pin to taskbar** / **Unpin from taskbar**), open apps (dot = open, long bar = in front), and on
+the right the network, battery, date and time (the network and battery open quick settings; the clock opens a calendar with
+your notifications). Outside desktop mode Android stays a full-screen tablet. Known limit: a maximized window reaches under
+the taskbar. To go back to Windows, use Windows + Tab or the three-finger hold.
+
+Shortcuts in desktop mode: Windows = all-apps window; Windows + left/right = snap to half; Windows + up/down = maximize /
+restore or minimize; Windows + D or three fingers down = show desktop; Alt + Tab = app switcher; Alt + F4 = close the window.
+When you attach the keyboard with Android in front you can choose **Android desktop mode**; detaching the keyboard leaves it.
 
 ## Battery (measured on a Surface Pro 11, whole device)
 
@@ -104,7 +150,6 @@ including the crash file; send that one privately. Open a GitHub Issue (or send 
 - Settings > About shows the model as `sdk_gphone64_arm64`: it is Google's official emulator image.
 - YouTube goes up to 1080p60. Netflix does not work ([why](#why-netflix-does-not-work)).
 - Android alarms do not ring while you are in Windows, because Android is paused.
-- With the trackpad gestures, Android is not paused until you go back to it.
 - Bluetooth is off inside Android (Windows keeps the radio; Android's sound already goes through Windows). Because of that,
   three Settings screens close by themselves: Connected devices, Sound & vibration, and Help & feedback (reported by
   BeShO-ShO). All the other Settings screens work.

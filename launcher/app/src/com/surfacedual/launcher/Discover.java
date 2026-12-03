@@ -108,7 +108,7 @@ class Discover {
         catch (SecurityException e) { Log.i(TAG, "sin permiso para enlazar: " + e); }
     }
 
-    void alParar() { estadoActividad &= ~1; estado(0); }
+    void alParar() { estadoActividad &= ~1; estado(0); abriendo = false; avisar(false); }
 
     /** 1 = iniciada, 2 = en primer plano (setActivityState). */
     void estado(int s) {
@@ -160,6 +160,29 @@ class Discover {
         ini.carril.removeCallbacks(asentar);
         if (p > 0f && p < 1f) ini.carril.postDelayed(asentar, 400);
         ultimo = p;
+        if (p >= 1f) abriendo = false;   // ya abierto: lo dice p
+        avisar((p >= 1f || abriendo && p > 0f) && ini.resumida);
+    }
+
+    /** Al volver el inicio: se repite el aviso (el agente pudo borrarlo si el inicio perdió el foco un momento: caso 3c). */
+    void reavisar() { avisado = false; avisar((ultimo >= 1f || abriendo && ultimo > 0f) && ini.resumida); }
+
+    // Suposición (sin medir; comprobar con dumpsys input): con el Discover de Google abierto, el scroll del trackpad
+    // (inyectado bajo el cursor) llega a SU ventana, no a la del inicio, y RuedaGesto no lo ve. Se avisa al agente ("discover 1|0") para que, mientras esté abierto, convierta los dos
+    // dedos hacia la izquierda en "--es discover cerrar" a OrdenPanel (F7/plan/selector_apps.md, contrato).
+    // Se avisa al decidir abrir (no al acabar la animación: ~0,5 s en que la vuelta se perdía) y se repite en onResume (reavisar).
+    boolean avisado;
+    static final java.util.concurrent.ExecutorService AVISOS = java.util.concurrent.Executors.newSingleThreadExecutor();   // en orden: un 0 no adelanta a un 1
+    void avisar(boolean abierto) {
+        if (abierto == avisado) return;
+        avisado = abierto;
+        ini.alojarBorde();   // la ventana de Google tapa la raíz del inicio: asa y línea a su ventana mientras está abierto
+        mandar(abierto, true);
+    }
+    /** Un reintento a los 2 s si falla (agente ocupado); no en cada cuadro: un agente que no conoce la orden siempre falla. */
+    void mandar(boolean abierto, boolean reintentar) {
+        Inicio.peticionAgente(ini, "discover " + (abierto ? 1 : 0), null, !reintentar ? null
+                : () -> Inicio.principal.postDelayed(() -> { if (avisado == abierto) mandar(abierto, false); }, 2000), AVISOS);
     }
     float ultimo;
     final Runnable asentar = this::asentar;
@@ -171,8 +194,13 @@ class Discover {
     void empezar() { llamar(START_SCROLL, null); }
     void desplazar(float p) { llamar(ON_SCROLL, d -> d.writeFloat(p)); }
     void terminar() { llamar(END_SCROLL, null); }
-    void abrir() { llamar(OPEN_OVERLAY, d -> d.writeInt(1)); }
-    void cerrarSuperposicion() { llamar(CLOSE_OVERLAY, d -> d.writeInt(1)); }   // 1 = con animación
+    boolean abriendo;   // decidido abrir; la animación de Google aún no llegó a 1
+    void abrir() {
+        abriendo = true; avisar(ini.resumida); llamar(OPEN_OVERLAY, d -> d.writeInt(1));
+        // Google no empezó a abrir en 1 s (puente caído, orden perdida): se retira el aviso, o el agente se quedaría los dos dedos.
+        Inicio.principal.postDelayed(() -> { if (abriendo && ultimo <= 0f) { abriendo = false; avisar(false); } }, 1000);
+    }
+    void cerrarSuperposicion() { abriendo = false; llamar(CLOSE_OVERLAY, d -> d.writeInt(1)); }   // 1 = con animación
 
     void cerrar() {
         if (remoto != null) llamar(WINDOW_DETACHED, d -> d.writeInt(ini.isChangingConfigurations() ? 1 : 0));
@@ -202,7 +230,7 @@ class Discover {
         buscar.setText(Idioma.t("Buscar en Google", "Search Google"));
         buscar.setGravity(Gravity.CENTER_VERTICAL);
         buscar.setPadding(ini.dp(20), 0, ini.dp(40), 0);
-        buscar.setBackground(ini.fondo(0xFF202124, 0x26FFFFFF, 24));
+        buscar.setBackground(ini.fondo(0xFF202124, 0x26FFFFFF, Fluent.CONTROL));
         buscar.setOnClickListener(v -> buscarEnGoogle());
         cab.addView(buscar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ini.dp(48)));
         col.addView(cab);
@@ -241,7 +269,7 @@ class Discover {
         LinearLayout c = new LinearLayout(ini);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(ini.dp(16), ini.dp(10), ini.dp(16), ini.dp(10));
-        c.setBackground(ini.fondo(0xFF17171B, 0x26FFFFFF, 16));
+        c.setBackground(ini.fondo(0xFF17171B, 0x26FFFFFF, Fluent.CONTENEDOR));
         TextView a = new TextView(ini);
         ini.estilo(a, 12, false, Inicio.TEXTO2);
         a.setText(chico);
@@ -329,7 +357,7 @@ class Discover {
             LinearLayout t = new LinearLayout(ini);
             t.setOrientation(LinearLayout.VERTICAL);
             t.setPadding(ini.dp(20), ini.dp(18), ini.dp(20), ini.dp(16));
-            t.setBackground(ini.fondo(0xFF17171B, 0x1AFFFFFF, 24));
+            t.setBackground(ini.fondo(0xFF17171B, 0x1AFFFFFF, Fluent.CONTENEDOR));
             TextView tit = new TextView(ini);
             ini.estilo(tit, n.titulo.length() > 90 ? 17 : 20, true, Color.WHITE);
             tit.setText(n.titulo);
@@ -359,7 +387,7 @@ class Discover {
             src.setPadding(ini.dp(8), 0, ini.dp(8), 0);
             pie.addView(src, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             TextView compartir = new TextView(ini);
-            ini.estilo(compartir, 13, true, Inicio.ACENTO);
+            ini.estilo(compartir, 13, true, Tema.acento);
             compartir.setText(Idioma.t("Compartir", "Share"));
             compartir.setPadding(ini.dp(8), ini.dp(6), ini.dp(4), ini.dp(6));
             compartir.setOnClickListener(v -> abrirIntent(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")

@@ -2,8 +2,8 @@
 <!-- Surface Dual Launcher: pantalla de inicio del modo Android (ver launcher/mockups), sobre el fondo de pantalla del sistema. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.surfacedual.launcher"
-    android:versionCode="1"
-    android:versionName="0.1">
+    android:versionCode="2"
+    android:versionName="1.1.0">
 
     <!-- shortcut: target 36 porque con 37 la red local (10.0.2.2) exige pedir ACCESS_LOCAL_NETWORK en tiempo de ejecución; al subir a 37, declararlo y pedirlo -->
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36" />
@@ -68,6 +68,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Portapapeles de imágenes y archivos de Windows: solo lectura de /sdcard/.SurfaceDual (Intercambio.java) -->
+        <provider android:name=".Intercambio"
+            android:authorities="com.surfacedual.launcher.intercambio"
+            android:exported="false" android:grantUriPermissions="true" />
+
+        <!-- Imprimir con las impresoras de Windows (Imprimir.java); el agente lo habilita en enabled_print_services -->
+        <service android:name=".Imprimir"
+            android:exported="true"
+            android:permission="android.permission.BIND_PRINT_SERVICE">
+            <intent-filter>
+                <action android:name="android.printservice.PrintService" />
+            </intent-filter>
+        </service>
+
         <!-- Paneles flotantes (ajustes rápidos, notificaciones, recientes, cajón) que pide el agente según el gesto del visor.
              DUMP: solo root, shell y el sistema pueden mandarlo (adb sirve para probar; una app normal no). -->
         <receiver android:name=".OrdenPanel"
@@ -75,6 +89,11 @@
             android:permission="android.permission.DUMP">
             <intent-filter>
                 <action android:name="com.surfacedual.launcher.PANEL" />
+                <!-- ventana de apps (Paneles.armarApps): misma protección DUMP -->
+                <action android:name="com.surfacedual.launcher.VENTANA_APPS" />
+                <!-- selector de apps de tres dedos y pellizco del trackpad (visor): misma protección DUMP -->
+                <action android:name="com.surfacedual.launcher.SELECTOR" />
+                <action android:name="com.surfacedual.launcher.PELLIZCO" />
             </intent-filter>
         </receiver>
 

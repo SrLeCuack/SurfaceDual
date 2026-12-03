@@ -91,6 +91,7 @@ public class IslaOyente extends NotificationListenerService implements MediaSess
 
     @Override public void onListenerConnected() {
         super.onListenerConnected();
+        Tema.cargar(this);
         principal.post(() -> {
             activo = this;
             if (!ISLA) apagarIsla.run();
@@ -381,7 +382,7 @@ public class IslaOyente extends NotificationListenerService implements MediaSess
         ponerMedia();
     }
 
-    Bitmap caratulaVista; int colorVisto = Isla.ACENTO;
+    Bitmap caratulaVista; int colorVisto;   // 0 = aún sin carátula: se usa el acento vigente (Tema puede cargarse después de crear el servicio)
 
     void ponerMedia() {
         mediaAWindows(false);
@@ -401,7 +402,7 @@ public class IslaOyente extends NotificationListenerService implements MediaSess
         }
         if (cov != caratulaVista) { caratulaVista = cov; colorVisto = Isla.colorMedio(cov); }   // una vez por carátula
         a.imagen = cov;
-        a.color = colorVisto;
+        a.color = colorVisto != 0 ? colorVisto : Tema.acento;
         a.icono = Paneles.de(this).iconoPaquete(mc.getPackageName());
         if (a.titulo == null) a.titulo = Idioma.t("Reproduciendo", "Now playing");
         is.poner(a);

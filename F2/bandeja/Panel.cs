@@ -142,7 +142,7 @@ static partial class Bandeja
                                                                                          "SystemUsesLightTheme", 1) as int?) ?? 1) != 0;
             bool transparencia = ((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
                                                                      "EnableTransparency", 1) as int?) ?? 1) != 0;
-            using (var g = CreateGraphics()) e = g.DpiX / 96f;
+            e = EscalaEn(Cursor.Position, 2f);   // escala del monitor donde se abre (donde está el puntero)
             // Colores de WinUI 3 (Fluent): texto, relleno de controles y trazos sobre acrílico; acento como los botones de Windows.
             tinta = claro ? Color.FromArgb(0xE4, 0, 0, 0) : Color.White;
             tenue = claro ? Color.FromArgb(0x9E, 0, 0, 0) : Color.FromArgb(0xC8, 255, 255, 255);
@@ -222,12 +222,14 @@ static partial class Bandeja
             if (vidrio) { var mg = new Margenes { l = -1, r = -1, t = -1, b = -1 }; vidrio = DwmExtendFrameIntoClientArea(Handle, ref mg) == 0; }
             BackColor = vidrio ? Color.Black : solido;
 
-            // Entrada como la de Windows: sube 40 px y se frena en ~200 ms. El temporizador solo vive durante la animación.
+            // Entrada Fluent de Windows 11: sube 40 px con la curva (0,0,0,1) en 250 ms. El temporizador solo vive durante la animación;
+            // con "Efectos de animación" apagados en Windows, aparece ya en su sitio.
             int inicio = 0, y0 = Location.Y;
+            if (!Fluent.Mueve) Location = destino;
             animacion.Tick += (s, a) =>
             {
                 if (inicio == 0) inicio = Environment.TickCount;
-                double k = Math.Min(1, (Environment.TickCount - inicio) / 200.0), suave = 1 - Math.Pow(1 - k, 3);
+                double k = Math.Min(1, (Environment.TickCount - inicio) / (double)Fluent.Normal), suave = Fluent.Entrada(k);
                 Location = new Point(destino.X, (int)Math.Round(y0 + (destino.Y - y0) * suave));
                 if (k >= 1) animacion.Stop();
             };
@@ -266,7 +268,7 @@ static partial class Bandeja
         }
 
         protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x80; return p; } }   // WS_EX_TOOLWINDOW: fuera de Alt+Tab
-        protected override void OnShown(EventArgs a) { base.OnShown(a); principal.Focus(); animacion.Start(); }
+        protected override void OnShown(EventArgs a) { base.OnShown(a); Eco(false); principal.Focus(); if (Fluent.Mueve) animacion.Start(); }
         protected override void OnDeactivate(EventArgs a) { base.OnDeactivate(a); if (!prueba) Close(); }
         protected override void OnKeyDown(KeyEventArgs a) { if (a.KeyCode == Keys.Escape) Close(); else base.OnKeyDown(a); }
         protected override void OnFormClosed(FormClosedEventArgs a)
@@ -274,6 +276,7 @@ static partial class Bandeja
             animacion.Dispose();
             foreach (var f in new[] { fTitulo, fTexto, fPequena, fIcono, fFlecha }) f.Dispose();
             if (abierto == this) abierto = null;
+            Eco(true);
             cerradoEn = Environment.TickCount;
             base.OnFormClosed(a);
             if (prueba) Application.Exit();

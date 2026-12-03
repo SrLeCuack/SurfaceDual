@@ -26,6 +26,156 @@ static class HvCarpetas
               EPROTO = 71, EOPNOTSUPP = 95;
 
     class Fid { public string Ruta; public FileStream F; public bool Dir, Xattr, Marcado; public List<string> Lista; }
+// Papelera de Windows (fallo cerrado): lo que Android purga va a la Papelera con IFileOperation en UN hilo STA; si no se puede
+// reciclar o vence el tiempo, el archivo sigue ahi y Android recibe EPERM/EAGAIN. Nada se borra para siempre por esta via.
+// shortcut: Cabe() compara solo ESTE archivo con la cuota (no la ya usada por otros); sin FOF_NOCONFIRMATION un archivo que no cabe pide confirmacion: si no empezo vence a los 3 s y queda, si ya esta en el dialogo espera a la persona; PostDeleteItem sin psiNewlyCreated = no reciclado (solo se registra). Subir si se ve en pruebas.
+    static class Papelera
+{
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItem { }
+    [ComImport, Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFileOperation
+    {
+        uint Advise(IFileOperationProgressSink s); void Unadvise(uint c); void SetOperationFlags(uint f);
+        void SetProgressMessage([MarshalAs(UnmanagedType.LPWStr)] string m); void SetProgressDialog([MarshalAs(UnmanagedType.IUnknown)] object d);
+        void SetProperties([MarshalAs(UnmanagedType.IUnknown)] object p); void SetOwnerWindow(IntPtr h);
+        void ApplyPropertiesToItem(IShellItem i); void ApplyPropertiesToItems([MarshalAs(UnmanagedType.IUnknown)] object i);
+        void RenameItem(IShellItem i, [MarshalAs(UnmanagedType.LPWStr)] string n, IFileOperationProgressSink s);
+        void RenameItems([MarshalAs(UnmanagedType.IUnknown)] object i, [MarshalAs(UnmanagedType.LPWStr)] string n);
+        void MoveItem(IShellItem i, IShellItem d, [MarshalAs(UnmanagedType.LPWStr)] string n, IFileOperationProgressSink s);
+        void MoveItems([MarshalAs(UnmanagedType.IUnknown)] object i, IShellItem d);
+        void CopyItem(IShellItem i, IShellItem d, [MarshalAs(UnmanagedType.LPWStr)] string n, IFileOperationProgressSink s);
+        void CopyItems([MarshalAs(UnmanagedType.IUnknown)] object i, IShellItem d);
+        void DeleteItem(IShellItem i, IFileOperationProgressSink s); void DeleteItems([MarshalAs(UnmanagedType.IUnknown)] object i);
+        void NewItem(IShellItem d, uint a, [MarshalAs(UnmanagedType.LPWStr)] string n, [MarshalAs(UnmanagedType.LPWStr)] string t, IFileOperationProgressSink s);
+        void PerformOperations(); [return: MarshalAs(UnmanagedType.Bool)] bool GetAnyOperationsAborted();
+    }
+    [ComImport, Guid("04b0f1a7-9490-44bc-96e1-4296a31252e2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFileOperationProgressSink
+    {
+        void StartOperations(); void FinishOperations(int hr);
+        void PreRenameItem(uint f, IShellItem i, [MarshalAs(UnmanagedType.LPWStr)] string n);
+        void PostRenameItem(uint f, IShellItem i, [MarshalAs(UnmanagedType.LPWStr)] string n, int hr, IShellItem nw);
+        void PreMoveItem(uint f, IShellItem i, IShellItem d, [MarshalAs(UnmanagedType.LPWStr)] string n);
+        void PostMoveItem(uint f, IShellItem i, IShellItem d, [MarshalAs(UnmanagedType.LPWStr)] string n, int hr, IShellItem nw);
+        void PreCopyItem(uint f, IShellItem i, IShellItem d, [MarshalAs(UnmanagedType.LPWStr)] string n);
+        void PostCopyItem(uint f, IShellItem i, IShellItem d, [MarshalAs(UnmanagedType.LPWStr)] string n, int hr, IShellItem nw);
+        void PreDeleteItem(uint f, IShellItem i);
+        void PostDeleteItem(uint f, IShellItem i, int hr, IShellItem nw);
+        void PreNewItem(uint f, IShellItem d, [MarshalAs(UnmanagedType.LPWStr)] string n);
+        void PostNewItem(uint f, IShellItem d, [MarshalAs(UnmanagedType.LPWStr)] string n, [MarshalAs(UnmanagedType.LPWStr)] string t, uint a, int hr, IShellItem nw);
+        void UpdateProgress(uint w, uint s); void ResetTimer(); void PauseTimer(); void ResumeTimer();
+    }
+    // Anota si PostDeleteItem trajo el elemento nuevo de la Papelera (= reciclado de verdad).
+    class Sink : IFileOperationProgressSink
+    {
+        public volatile bool Reciclado;
+        public void StartOperations() { } public void FinishOperations(int hr) { }
+        public void PreRenameItem(uint f, IShellItem i, string n) { } public void PostRenameItem(uint f, IShellItem i, string n, int hr, IShellItem nw) { }
+        public void PreMoveItem(uint f, IShellItem i, IShellItem d, string n) { } public void PostMoveItem(uint f, IShellItem i, IShellItem d, string n, int hr, IShellItem nw) { }
+        public void PreCopyItem(uint f, IShellItem i, IShellItem d, string n) { } public void PostCopyItem(uint f, IShellItem i, IShellItem d, string n, int hr, IShellItem nw) { }
+        public void PreDeleteItem(uint f, IShellItem i) { if ((f & 0x80) == 0) throw new COMException("sin Papelera", unchecked((int)0x80004004)); }   // veto: sin TSF_DELETE_RECYCLE_IF_POSSIBLE Windows borraria para siempre (E_ABORT)
+        public void PostDeleteItem(uint f, IShellItem i, int hr, IShellItem nw) { Reciclado = hr >= 0 && nw != null; }
+        public void PreNewItem(uint f, IShellItem d, string n) { } public void PostNewItem(uint f, IShellItem d, string n, string t, uint a, int hr, IShellItem nw) { }
+        public void UpdateProgress(uint w, uint s) { } public void ResetTimer() { } public void PauseTimer() { } public void ResumeTimer() { }
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    static extern IShellItem SHCreateItemFromParsingName(string ruta, IntPtr bc, [In] ref Guid riid);
+    static readonly Guid IidItem = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+    // FOF_ALLOWUNDO | FOF_NOERRORUI | FOF_SILENT | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE; sin FOF_NOCONFIRMATION: "borrar para siempre" nunca se contesta solo.
+    const uint Flags = 0x40 | 0x400 | 0x4 | 0x80000 | 0x100000 | 0x4000 | 0x2000;   // + FOF_WANTNUKEWARNING (avisa si iba a destruir) y FOF_NO_CONNECTED_ELEMENTS (solo el archivo)
+    const int TopeMs = 3000, Cola = 64, Esperan = 4, EAGAIN = 11;
+
+    // Estado: 0 en cola, 1 en marcha, 2 cancelado (vencio antes de empezar: nunca se ejecuta, asi un EAGAIN no puede borrar despues).
+    class Pedido { public long Inicio, Len, Mod; public string Ruta; public volatile bool Ok; public int Estado; public Action<string> Propio; public readonly ManualResetEventSlim Fin = new ManualResetEventSlim(false); }
+    static readonly BlockingCollection<Pedido> cola = new BlockingCollection<Pedido>(Cola);
+    static readonly SemaphoreSlim cupo = new SemaphoreSlim(Esperan);   // solo 4 de los 16 trabajadores 9P esperan a la Papelera
+    static Thread hilo; static readonly object arranque = new object(); static volatile Pedido marcha;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool GetVolumeNameForVolumeMountPointW(string raiz, StringBuilder v, int n);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool GetVolumePathNameW(string ruta, StringBuilder v, int n);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern uint GetDriveTypeW(string raiz);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool GetDiskFreeSpaceExW(string raiz, out long libreUsuario, out long total, out long libre);
+    // Veto previo (IFileOperation no lo da): disco fijo, Papelera no desactivada ("borrar al instante") y archivo que cabe en su cuota.
+    // shortcut: con directivas de grupo que cambien esto o cuota llena de otros archivos Windows puede pedir confirmacion (PreDeleteItem veta el borrado para siempre; un dialogo retiene el STA y esa peticion hasta que la persona lo cierre, quedan 12 trabajadores libres).
+    // shortcut: mismo tamano y fecha no prueba que sea el mismo archivo, pero el invitado ya puede borrar cualquier archivo compartido y esto lo manda a la Papelera (recuperable); FileId + renombrado privado seria desproporcionado.
+    static bool Cabe(string ruta)
+    {
+        try
+        {
+            var m = new StringBuilder(260);   // volumen efectivo (tambien carpetas montadas); si no se puede saber, se rechaza
+            if (!GetVolumePathNameW(ruta, m, 260)) return false;
+            var raiz = m.ToString();   // DriveInfo miraria la letra, no el volumen montado
+            if (GetDriveTypeW(raiz) != 3 || !GetDiskFreeSpaceExW(raiz, out _, out long total, out _)) return false;   // 3 = DRIVE_FIXED
+            long tam = new FileInfo(ruta).Length, cuota = total / 10;   // sin clave: 10 % del disco, el valor por omisión de Windows
+            var v = new StringBuilder(64);
+            if (!GetVolumeNameForVolumeMountPointW(raiz, v, 64)) return false;
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\" + v.ToString().Substring(10).TrimEnd('\\')))
+                if (k != null)
+                {
+                    if (k.GetValue("NukeOnDelete") is int n && n != 0) return false;
+                    if (k.GetValue("MaxCapacity") is int mb && mb > 0) cuota = (long)mb << 20;
+                }
+            return tam <= cuota;
+        }
+        catch (Exception) { return false; }
+    }
+
+    // Vuelve solo si Windows confirmo el reciclaje; si no, Error9 (EPERM/EAGAIN/ENOENT) y el archivo intacto.
+    public static void Reciclar(string ruta, Action<string> propio)
+    {
+        if (!cupo.Wait(0)) throw new Error9(EAGAIN);   // primero el cupo: ni las consultas al disco y al registro pueden ocupar los 16 trabajadores
+        try
+        {
+            if (!Cabe(ruta)) throw new Error9(EPERM);   // veto previo: aqui Windows borraria para siempre
+            var en = marcha; if (en != null && (System.Diagnostics.Stopwatch.GetTimestamp() - en.Inicio) / (System.Diagnostics.Stopwatch.Frequency / 1000) > TopeMs) throw new Error9(EAGAIN);   // STA atascado (dialogo): no se acumulan esperas en los 16 trabajadores
+            lock (arranque) if (hilo == null) { hilo = new Thread(Bucle) { IsBackground = true, Name = "Papelera" }; hilo.SetApartmentState(ApartmentState.STA); hilo.Start(); }
+            var fi = new FileInfo(ruta);
+            var p = new Pedido { Ruta = ruta, Propio = propio, Len = fi.Length, Mod = fi.LastWriteTimeUtc.Ticks };
+            if (!cola.TryAdd(p)) throw new Error9(EAGAIN);
+            if (!p.Fin.Wait(TopeMs) && Interlocked.CompareExchange(ref p.Estado, 2, 0) == 0) throw new Error9(EAGAIN);   // cancelado antes de empezar: nunca se ejecuta
+            p.Fin.Wait();   // ya en marcha: no se cancela, asi que solo se responde al terminar (un EAGAIN con el borrado vivo lo contradiria)
+            if (!p.Ok) throw new Error9(File.Exists(ruta) ? EPERM : ENOENT);
+        }
+        finally { cupo.Release(); }
+    }
+
+    static void Eco(Pedido p) { try { p.Propio(p.Ruta); } catch (Exception) { } }
+
+    static void Bucle()
+    {
+        foreach (var p in cola.GetConsumingEnumerable())
+        {
+            if (Interlocked.CompareExchange(ref p.Estado, 1, 0) != 0) continue;   // cancelado
+            p.Inicio = System.Diagnostics.Stopwatch.GetTimestamp(); marcha = p;
+            try
+            {
+                var fi = new FileInfo(p.Ruta);   // debe seguir siendo el mismo archivo medido al pedir (ni carpeta, ni enlace, ni otro)
+                if (!fi.Exists || (fi.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || fi.Length != p.Len || fi.LastWriteTimeUtc.Ticks != p.Mod) continue;
+                Eco(p);   // sin ecos: lo anota quien borra, justo antes y despues
+                var sink = new Sink(); var op = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("3AD05575-8857-4850-9277-11B85BDB8E09")));
+                op.SetOperationFlags(Flags);
+                var g = IidItem; var item = SHCreateItemFromParsingName(p.Ruta, IntPtr.Zero, ref g);
+                op.DeleteItem(item, sink); op.PerformOperations();
+                p.Ok = !op.GetAnyOperationsAborted() && sink.Reciclado;
+            }
+            catch (Exception) { p.Ok = false; }
+            finally { marcha = null; Eco(p); p.Fin.Set(); }
+        }
+    }
+
+    // Prueba manual: HvCarpetas.exe --papelera <archivo>  (recicla y dice si quedo en la Papelera).
+    public static int Probar(string ruta)
+    {
+        try { Reciclar(ruta, _ => { }); Console.WriteLine("RECICLADO " + ruta); return 0; }
+        catch (Error9 e) { Console.WriteLine("RECHAZADO errno " + e.N + " (el archivo sigue: " + File.Exists(ruta) + ")"); return 2; }
+    }
+}
+
     class Error9 : Exception { public readonly int N; public Error9(int n) { N = n; } }
 
     // Carpeta de Android -> carpeta conocida de Windows (la real, también si está en OneDrive).
@@ -310,8 +460,8 @@ static class HvCarpetas
                         if (f.Dir) throw new Error9(EISDIR);
                         if (tam > long.MaxValue) throw new Error9(EINVAL);
                         lock (f)
-                            if (f.F != null && f.F.CanWrite) { f.F.SetLength((long)tam); Marcar(f); }
-                            else using (var fs = new FileStream(f.Ruta, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { fs.SetLength((long)tam); Marcar(f); }
+                            if (f.F != null && f.F.CanWrite) { CupoInterc(f.Ruta, (long)tam, f.F.Length); f.F.SetLength((long)tam); Marcar(f); }
+                            else using (var fs = new FileStream(f.Ruta, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { CupoInterc(f.Ruta, (long)tam, fs.Length); fs.SetLength((long)tam); Marcar(f); }
                     }
                     if ((v & 0x20) != 0)   // mtime (MTIME_SET 0x100: el valor dado; si no, ahora)
                     {
@@ -336,7 +486,7 @@ static class HvCarpetas
                 {
                     var f = F(r.U32()); var nombre = r.Txt(); uint fl = r.U32();
                     if (!f.Dir || f.Ruta == null) throw new Error9(f.Ruta == null ? EACCES : ENOTDIR);
-                    var p = Hijo(f.Ruta, nombre);
+                    var p = Hijo(f.Ruta, nombre); NuevoInterc(p);
                     var modo = (fl & 0x80) != 0 ? FileMode.CreateNew : (fl & 0x200) != 0 ? FileMode.Create : FileMode.OpenOrCreate;
                     Propio(p);   // antes de tocar el disco: el aviso de Windows llega enseguida y no debe volver a Android
                     lock (f)
@@ -364,7 +514,7 @@ static class HvCarpetas
                     if (f.F == null || !f.F.CanWrite) throw new Error9(EBADF);
                     if (off > long.MaxValue) throw new Error9(EINVAL);
                     Propio(f.Ruta);
-                    lock (f) { if (f.F == null) throw new Error9(EBADF); Marcar(f); f.F.Position = (long)off; f.F.Write(m, ini, n); }
+                    lock (f) { if (f.F == null) throw new Error9(EBADF); CupoInterc(f.Ruta, (long)off + n, f.F.Length); Marcar(f); f.F.Position = (long)off; f.F.Write(m, ini, n); }
                     w.U32((uint)n);
                     return;
                 }
@@ -395,6 +545,7 @@ static class HvCarpetas
                     if (f.Ruta == null) throw new Error9(EACCES);
                     var p = Hijo(f.Ruta, nombre);
                     if (Info(p) != null) throw new Error9(EEXIST);
+                    NuevoInterc(p);
                     Propio(p); Directory.CreateDirectory(p);
                     w.Qid(true, Id(p));
                     return;
@@ -408,7 +559,12 @@ static class HvCarpetas
                     bool dir = (d.Value.Atrib & FileAttributes.Directory) != 0;
                     Propio(p);
                     if ((fl & 0x200) != 0) { if (!dir) throw new Error9(ENOTDIR); Directory.Delete(p, false); }
-                    else { if (dir) throw new Error9(EISDIR); File.Delete(p); }
+                    else
+                    {
+                        if (dir) throw new Error9(EISDIR);
+                        if (Temporal(nombre) || EnInterc(p)) File.Delete(p);   // incompleto de Android o intercambio temporal (portapapeles, impresion): no es del usuario
+                        else Papelera.Reciclar(p, Propio);        // todo lo demas, incluido .trashed-*: Papelera de Windows o EPERM/EAGAIN
+                    }
                     return;
                 }
                 case 74: // Trenameat olddirfid oldname newdirfid newname
@@ -421,6 +577,7 @@ static class HvCarpetas
                     bool dir = (d.Value.Atrib & FileAttributes.Directory) != 0;
                     if (dir && pb.StartsWith(pa + "\\", StringComparison.OrdinalIgnoreCase)) throw new Error9(EINVAL);
                     // Archivos: reemplaza como rename(2) y copia entre discos. Carpetas entre discos: EXDEV (el cliente copia).
+                    if (EnInterc(pa) != EnInterc(pb)) throw new Error9(EXDEV);   // de/hacia Intercambio el cliente copia (y pasa por el cupo)
                     Propio(pa); Propio(pb);
                     if (!MoveFileExW(pa, pb, dir ? 0 : 3)) throw new Error9(Errno(new IOException("", Marshal.GetHRForLastWin32Error())));
                     foreach (var x in fids.Values)   // los fids abiertos siguen al archivo (como QEMU v9fs_fix_fid_paths)
@@ -506,6 +663,32 @@ static class HvCarpetas
     static readonly HashSet<string> cobertura = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // recursos enteros que cubren lo colapsado de enVuelo; no se confirman, solo Reponer los suelta
     static readonly List<string> enVuelo = new List<string>();   // enviados y sin 'k' del invitado: si la sesión se cae vuelven a la cola
     static readonly object turno = new object();   // un solo Avisar() a la vez
+    // Intercambio la escribe el invitado (no fiable): tope por archivo y para todo el recurso, sin depender del ayudante de Android.
+    const long TopeArchivoInterc = 50L << 20, TopeInterc = 256L << 20; const int MaxEntradasInterc = 2000;
+    static bool EnInterc(string p) { string r; return Recursos.TryGetValue("Intercambio", out r) && p.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase); }
+    static readonly object cupoInterc = new object();
+    static long usoInterc;   // bytes de Intercambio: se recalcula al crear algo y crece con cada escritura que alarga un archivo
+    static void CupoInterc(string p, long fin, long actual)   // fin: tamano resultante; actual: el de ahora (0 si es nuevo)
+    {
+        if (!EnInterc(p)) return;
+        if (fin > TopeArchivoInterc) throw new Error9(ENOSPC);
+        if (fin > actual) lock (cupoInterc) { if (usoInterc + fin - actual > TopeInterc) throw new Error9(ENOSPC); usoInterc += fin - actual; }
+    }
+    static void NuevoInterc(string p)   // crear archivo o carpeta: cuenta lo que hay (tope de entradas y de bytes)
+    {
+        if (!EnInterc(p)) return;
+        lock (cupoInterc)   // recuento y asignacion bajo el mismo cerrojo que las reservas de las escrituras
+        {
+            long t = 0; int n = 0;
+            foreach (var e in new DirectoryInfo(Recursos["Intercambio"]).EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
+            {
+                var fi = e as FileInfo;
+                if (++n > MaxEntradasInterc || (fi != null && (t += fi.Length) > TopeInterc)) throw new Error9(ENOSPC);
+            }
+            usoInterc = t;
+        }
+    }
+    static bool Temporal(string nombre) { return nombre.StartsWith(".pending-", StringComparison.Ordinal); }
     static void Propio(string p) { var d = Path.GetDirectoryName(p); if (d != null) propios[d] = DateTime.UtcNow; }
 
     static void Vigilar()
@@ -514,6 +697,7 @@ static class HvCarpetas
         foreach (var kv in Recursos)
         {
             var nombre = kv.Key; var raiz = kv.Value;
+            if (nombre == "Intercambio") continue;   // Android no debe indexar cada archivo temporal
             var v = new FileSystemWatcher(raiz) { IncludeSubdirectories = true, InternalBufferSize = 65536,
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.Attributes };   // Attributes: OneDrive deja un archivo en local
             FileSystemEventHandler h = (o, e) => Cambio(nombre, raiz, e.FullPath);
@@ -660,6 +844,9 @@ static class HvCarpetas
             var ruta = Marshal.PtrToStringUni(p).TrimEnd('\\'); Marshal.FreeCoTaskMem(p);
             if (Directory.Exists(ruta) && !Recursos.Values.Contains(ruta, StringComparer.OrdinalIgnoreCase)) Recursos[Mapa[i, 0]] = ruta;
         }
+        // Intercambio (portapapeles de imagenes y archivos, impresion): propia de la app, fuera de OneDrive; Android la ve como un recurso mas pero sdcarpetas no la enlaza en /data/media.
+        var ix = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SurfaceDual", "intercambio");
+        try { Directory.CreateDirectory(ix); Recursos["Intercambio"] = ix; } catch (Exception) { }
         string img;   // Álbum de cámara sin carpeta conocida registrada (medido 17/11: 0x80070002): su sitio por omisión
         if (!Recursos.ContainsKey("DCIM") && Recursos.TryGetValue("Pictures", out img) && Directory.Exists(img + "\\Camera Roll")) Recursos["DCIM"] = img + "\\Camera Roll";
         // Un recurso dentro de otro (Álbum de cámara dentro de Imágenes) solo se ve una vez: si no, la galería lo duplica.
@@ -684,6 +871,13 @@ static class HvCarpetas
         // Avisos: Confirmar quita solo la primera coincidencia y Reponer devuelve lo no confirmado a la cola.
         enVuelo.AddRange(new[] { "a/x", "b/y", "a/x" }); Confirmar("a/x"); Confirmar("z");
         if (string.Join(",", enVuelo) != "b/y,a/x") throw new Exception("Autocomprobación de confirmaciones fallida");
+        if (!Temporal(".pending-x") || Temporal(".trashed-1-x.jpg") || Temporal("foto.jpg") || Temporal("a.pending-x")) throw new Exception("Autocomprobación de Temporal fallida");
+        Recursos["Intercambio"] = @"C:\x\i";
+        try { CupoInterc(@"C:\x\i\a\f", TopeArchivoInterc + 1, 0); throw new Exception("Autocomprobación: Intercambio sin tope"); } catch (Error9 e) when (e.N == ENOSPC) { }
+        CupoInterc(@"C:\x\v\f", TopeArchivoInterc + 1, 0); usoInterc = 0;
+        for (int i = 0; i < 5; i++) CupoInterc(@"C:\x\i\f" + i, TopeArchivoInterc, 0);   // 5 x 50 MB = 250 MB: cabe
+        try { CupoInterc(@"C:\x\i\g", TopeArchivoInterc, 0); throw new Exception("Autocomprobación: Intercambio sin tope total"); } catch (Error9 e) when (e.N == ENOSPC) { }
+        usoInterc = 0;
         Reponer();
         if (enVuelo.Count != 0 || pendientes.Count != 2 || !pendientes.Contains("b/y") || !pendientes.Contains("a/x")) throw new Exception("Autocomprobación de Reponer fallida");
         pendientes.Clear();
@@ -693,6 +887,7 @@ static class HvCarpetas
     static int Main(string[] args)
     {
         Autocomprobar();
+        if (args.Length == 2 && args[0] == "--papelera") return Papelera.Probar(args[1]);
         Guid vm; int tcp = 0;
         // --tcp N: prueba contra WSL (su localhost reenviado) en lugar de hv_sock; mismo protocolo.
         if (args.Length == 2 && args[0] == "--tcp" && int.TryParse(args[1], out tcp)) vm = Guid.Empty;

@@ -84,11 +84,11 @@ class Edicion {
             pie.setTranslationY(ini.dp(120));
             cinta.post(() -> {
                 tarjetas.setPivotX(w / 2f + cinta.getScrollX());
-                tarjetas.animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(Inicio.DESACELERA);
-                pie.animate().translationY(0).setDuration(220).setInterpolator(Inicio.DESACELERA);
+                tarjetas.animate().scaleX(1f).scaleY(1f).setDuration(Fluent.NORMAL).setInterpolator(Inicio.DESACELERA);
+                pie.animate().translationY(0).setDuration(Fluent.NORMAL).setInterpolator(Inicio.DESACELERA);
             });
         }
-        ini.dockVista.animate().alpha(0f).setDuration(150);
+        ini.dockVista.animate().alpha(0f).setDuration(Fluent.RAPIDO);
         ini.indicador.setVisibility(View.INVISIBLE);
     }
 
@@ -116,7 +116,7 @@ class Edicion {
             LinearLayout fila = new LinearLayout(ini);
             fila.setGravity(Gravity.CENTER);
             boolean casa = ini.principal() == k;
-            ImageView home = boton("ic_menu_home", casa ? Inicio.ACENTO : Color.WHITE, v -> {
+            ImageView home = boton("ic_menu_home", casa ? Tema.acento : Color.WHITE, v -> {
                 ini.prefs.edit().putInt("principal", pagina).apply();
                 int x = cinta.getScrollX();
                 armar();
@@ -163,7 +163,7 @@ class Edicion {
 
     FrameLayout tarjeta() {
         FrameLayout c = new FrameLayout(ini);
-        c.setBackground(new Vidrio.Placa(c, ini.dp(24), 0x26FFFFFF));
+        c.setBackground(new Vidrio.Placa(c, ini.dp(Fluent.CONTENEDOR), 0x26FFFFFF));
         c.setClipToOutline(true);
         c.setElevation(ini.dp(10));
         return c;
@@ -254,11 +254,11 @@ class Edicion {
         tarjetas.setPivotX(tarjetas.getPaddingLeft() + k * (cw + hueco) + cw / 2f);
         tarjetas.setPivotY(ini.dp(56) + ch / 2f);
         cinta.smoothScrollTo(k * (cw + hueco), 0);
-        tarjetas.animate().scaleX(1 / esc).scaleY(1 / esc).setDuration(200).setInterpolator(Inicio.DESACELERA).withEndAction(() -> {
+        tarjetas.animate().scaleX(1 / esc).scaleY(1 / esc).setDuration(Fluent.NORMAL).setInterpolator(Inicio.DESACELERA).withEndAction(() -> {
             ini.carril.setVisibility(View.VISIBLE);
             ini.raiz.removeView(capa);
         });
-        ini.dockVista.animate().alpha(1f).setDuration(200);
+        ini.dockVista.animate().alpha(1f).setDuration(Fluent.NORMAL);
         ini.indicador.setVisibility(View.VISIBLE);
         ini.carril.alCambiar.accept(ini.carril.pagina);
     }

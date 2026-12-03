@@ -62,7 +62,7 @@
 ; SurfaceFlinger le pasa al ayudante el socket de su canal (BLAST/vsync); Mesa mira /dev/dri (no hay DRM: solo se calla).
 (allow surfacedual_agente surfaceflinger_202604 (fd (use)))
 (allow surfacedual_agente surfaceflinger_202604 (unix_stream_socket (read write)))
-(dontaudit surfacedual_agente device_202604 (dir (read open)))
+(dontaudit surfacedual_agente gpu_device_202604 (dir (read open search)))
 ; Red: sesión del visor (TCP 4449); "ip route show table all" para la puerta de enlace.
 (allow surfacedual_agente self (tcp_socket (create bind listen accept read write getopt setopt getattr shutdown connect)))
 ; Solo el puerto 4449 (revisión Gemini 17/11: name_bind a "port" valía para cualquiera).
@@ -150,6 +150,18 @@
 (allow mediacodec gpu_device_202604 (chr_file (ioctl open read write getattr map)))
 ; Solo los ioctl de dxgkrnl (tipo 0x47) y de sdsync ('S' 1): con una regla allowx, cualquier otro ioctl queda prohibido.
 (allowx mediacodec gpu_device_202604 (ioctl chr_file ((range 0x4700 0x47ff) 0x5301)))
+; Entrada de vídeo de las apps con targetSdk 37 (YouTube, Fotos) y de la shell: libcutils les da memfd en vez de ashmem y la cola del
+; BufferPool (FMQ) es un memfd de la app que el HAL mapea; sin esto registerSender = 4 y ningún cuadro. Es la misma regla que AOSP 17
+; da a mediaswcodec (private/mediaswcodec.te), solo en el códec: ni open ni execute ni ioctl, y sin apps aisladas. Medido 2/12, F7/plan/video_sigsys.md.
+(allow mediacodec hal_codec2_client (memfd_file (read write getattr map)))
+; Lo mismo para el DRM de esas apps (Widevine: MediaCrypto.setSharedBufferBase, "translate fd failed"): AOSP ya deja al HAL usar el fd
+; (hal_drm_server hal_drm_client fd use) y el memfd de mediaserver, pero no el de las apps. Solo leer/mapear el búfer que la app le da.
+(allow hal_drm_server hal_drm_client (memfd_file (read write getattr map)))
+; Cada vez que arranca el L3 de Widevine (APEX oficial, idéntico al de la imagen de Google) sondea sh, app_process64 y dalvik-cache; la política
+; de Google no se lo da y todo funciona igual: se silencia, no se concede (Google también usa dontaudit con este HAL en Pixel: gs201-sepolicy).
+(dontaudit hal_drm_widevine shell_exec_202604 (file (execute)))
+(dontaudit hal_drm_widevine zygote_exec_202604 (file (read)))
+(dontaudit hal_drm_widevine dalvikcache_data_file_202604 (dir (search)))
 ; Prueba del paso a software del Codec2 (debug.sd.c2.fallo_gpu): solo lectura de propiedades debug.*.
 (allow mediacodec debug_prop_202604 (file (read getattr map open)))
 ; vendor.mesa.* (vendor_property_contexts, preparar.sh): ajustes de depuración de Mesa que lee todo proceso con GL (apps,

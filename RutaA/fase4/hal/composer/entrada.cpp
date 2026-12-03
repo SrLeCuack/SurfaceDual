@@ -122,6 +122,7 @@ void servir() {
                 }
                 continue;
             }
+            if (t.tipo > 2) continue;   // un tipo desconocido caía aquí como un toque fantasma
             if (t.dedo >= DEDOS) break;
             // Pantalla apagada (dormir del launcher o tiempo de espera): el toque solo la enciende, como en un móvil; ese
             // gesto entero (y los dedos que se sumen) no llega a Android, para no pulsar a ciegas lo que haya debajo.

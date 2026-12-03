@@ -84,6 +84,7 @@ class VisorVM : Form
         // usuario 16/11). Se quita con el primer cuadro.
         encendiendo = new Arranque { Dock = DockStyle.Fill };
         Controls.Add(encendiendo);
+        ThreadPool.QueueUserWorkItem(_ => { int e; DateTime c; long m; var a = encendiendo; if (a != null && EstadoVm(vmId, out e, out c, out m)) a.Vm(e, c, m); });   // frío o reanudar, sin esperar al primer intento de conexión
         // Por hora real (si la Surface duerme, un temporizador no avanza): se comprueba cada minuto mientras está suspendido.
         autoApagado.Interval = 60000;
         autoApagado.Tick += (s, e) =>
@@ -97,6 +98,12 @@ class VisorVM : Form
         // sigue sonando; la VM no se pausa salvo que el agente diga que no suena nada ("reposo"). Al desbloquear vuelve Android
         // (despierta en su pantalla de bloqueo). Solo "Cambiar a Windows" o el teclado salen de Android.
         ControlesCompartidos.Reposo = () => { if (bloqueado && visible.WaitOne(0)) EnPausa(); };
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += (s, e) =>
+        {
+            if (e.Category != Microsoft.Win32.UserPreferenceCategory.General && e.Category != Microsoft.Win32.UserPreferenceCategory.Color && e.Category != Microsoft.Win32.UserPreferenceCategory.VisualStyle) return;
+            var al = escribirLauncher; if (al == null) return;
+            try { string t = LineaTema(); if (t != ultimaTema) { al(t); ultimaTema = t; } } catch (Exception) { }   // hilo de SystemEvents: nada puede escapar
+        };
         Microsoft.Win32.SystemEvents.SessionSwitch += (s, e) =>
         {
             // Desbloqueo con Android ya oculto (teclado puesto en la pantalla de bloqueo): sin esto "bloqueado" quedaba en true y,
@@ -104,7 +111,7 @@ class VisorVM : Form
             if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock && bloqueado && !visible.WaitOne(0)) { bloqueado = false; ControlesCompartidos.Enviar("bloqueo", "0"); return; }
             if (!visible.WaitOne(0)) return;
             if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock) { bloqueado = true; Tecla(142, true); Tecla(142, false); ControlesCompartidos.Enviar("bloqueo", "1"); }   // KEY_SLEEP
-            else if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) { bloqueado = false; DePausa(); ControlesCompartidos.Enviar("bloqueo", "0"); Despertar(); }
+            else if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) { SoltarWin(); bloqueado = false; DePausa(); ControlesCompartidos.Enviar("bloqueo", "0"); Despertar(); }
         };
         Microsoft.Win32.SystemEvents.PowerModeChanged += (s, e) =>
         {
@@ -189,6 +196,94 @@ class VisorVM : Form
         catch (Exception) { try { entrada?.Close(); } catch { } entrada = null; }   // conexión caída: el siguiente toque reconecta
     }
 
+    // Cuadro.reservado[0] (composer.cpp): bit 1 = "sé v4"; bit 2 = afinado a medias, se sube sin presentar (se presenta con la última franja; si no, se ve el corte). Imagen anterior: bit a 0.
+    internal static bool AfinadoAMedias(byte[] cabecera) { return (cabecera[32] & 2) != 0; }
+    internal static int AutopruebaCabecera()
+    {
+        Func<uint, uint, byte[]> cab = (r0, hz) => { var b = new byte[40]; BitConverter.GetBytes(0x46504453u).CopyTo(b, 0); BitConverter.GetBytes(r0).CopyTo(b, 32); BitConverter.GetBytes(hz).CopyTo(b, 36); return b; };
+        bool ok = !AfinadoAMedias(cab(0, 0)) && !AfinadoAMedias(cab(1, 120)) && AfinadoAMedias(cab(3, 120)) && !AfinadoAMedias(cab(1, 2)) && !AfinadoAMedias(cab(0x201, 60));
+        Console.WriteLine(ok ? "cabecera OK" : "cabecera FALLA"); return ok ? 0 : 1;
+    }
+    // Rueda y desplazamiento de dos dedos del trackpad (F7/plan/scroll_trackpad.md): Windows ya manda WM_MOUSEWHEEL/WM_MOUSEHWHEEL con deltas finos
+    // (120 = una muesca), inercia y el sentido elegido en Configuración; aquí solo se reenvían al agente con el punto de Android bajo el cursor.
+    // El pellizco del trackpad llega como Ctrl+rueda sin Ctrl real: no hace zoom en Android (sin zoom accidental); solo un pellizco claro de juntar
+    // se avisa al launcher (Pellizco).
+    internal static int DeltaRueda(long wParam, bool ctrlReal) { return (wParam & 8) != 0 && !ctrlReal ? 0 : (short)(wParam >> 16); }
+    internal static int AutopruebaRueda()
+    {
+        bool ok = DeltaRueda(120L << 16, false) == 120 && DeltaRueda(unchecked((long)(ushort)(short)-30) << 16, false) == -30
+            && DeltaRueda((120L << 16) | 8, false) == 0 && DeltaRueda((120L << 16) | 8, true) == 120 && DeltaRueda(0, false) == 0;
+        ok = ok && ControlesCompartidos.SumarRueda(null, -30, 0) == "-30,0" && ControlesCompartidos.SumarRueda("-30,7", -40, 1) == "-70,8" && ControlesCompartidos.SumarRueda("32000,0", 32000, 0) == "32767,0";
+        // Punto de Android bajo el cursor: panel 2880x1920 en ventana con banda de 10; fuera de la imagen, nada.
+        var d = new Rectangle(0, 10, 1440, 960); int g0 = ControlesCompartidos.Giro; Point a;
+        ControlesCompartidos.Giro = 0; ok = ok && PuntoAndroid(new Point(720, 490), d, 2880, 1920, out a) && a == new Point(1440, 960) && !PuntoAndroid(new Point(5, 5), d, 2880, 1920, out a);
+        ControlesCompartidos.Giro = 1; ok = ok && PuntoAndroid(new Point(1439, 10), d, 2880, 1920, out a) && a == new Point(0, 2);   // girado: "arriba" es el borde derecho
+        ControlesCompartidos.Giro = g0;
+        ok = ok && EscalaPellizco(0) == null && EscalaPellizco(-120) == null && EscalaPellizco(-160) == null && EscalaPellizco(-250) == "0.697" && EscalaPellizco(-480) == "0.500" && EscalaPellizco(480) == null && EscalaPellizco(-100000) == "0.001";
+        ok = ok && ControlesCompartidos.SumarVentana(null, "cerrar") == "cerrar" && ControlesCompartidos.SumarVentana("cerrar", "cerrar") == "cerrar;cerrar"
+            && ControlesCompartidos.SumarVentana("izq;der;max", "abajo") == "izq;der;max;abajo" && ControlesCompartidos.SumarVentana("izq;der;max;abajo", "cerrar") == "izq;der;max;abajo";
+        ok = ok && ControlesCompartidos.SumarSelector(null, "mover,1") == "mover,1" && ControlesCompartidos.SumarSelector("mover,1", "mover,2") == "mover,2"
+            && ControlesCompartidos.SumarSelector("soltar,2", "empezar,0") == "soltar,2;empezar,0" && ControlesCompartidos.SumarSelector("soltar,2;empezar,0", "mover,1") == "soltar,2;mover,1"
+            && ControlesCompartidos.SumarSelector("soltar,2;cancelar,-1", "empezar,0") == "cancelar,-1;empezar,0";
+        ok = ok && Linux(0x37, true) == 99 && Linux(0x42, false) == 0x42;   // Impr Pant = KEY_SYSRQ (captura de Android); F8 sin cambios
+        Console.WriteLine(ok ? "rueda OK" : "rueda FALLA"); return ok ? 0 : 1;
+    }
+    // Punto de la ventana -> píxel de Android tal como está girado (como Gesto); false en las bandas negras.
+    static bool PuntoAndroid(Point c, Rectangle dF, int ancho, int alto, out Point a)
+    {
+        a = Point.Empty;
+        if (ancho <= 0 || alto <= 0 || !dF.Contains(c)) return false;
+        var d = DestinoLogico(dF); var p = Logico(c, dF); bool girado = ControlesCompartidos.Giro % 2 == 1;
+        int an = girado ? alto : ancho, al = girado ? ancho : alto;   // girado, el borde cae justo en el tamaño (Logico resta de la anchura)
+        a = new Point(Math.Min(an - 1, (int)((long)(p.X - d.X) * an / d.Width)), Math.Min(al - 1, (int)((long)(p.Y - d.Y) * al / d.Height)));
+        return true;
+    }
+    // Sentido físico para los gestos del launcher: true si este desplazamiento es del panel táctil con la dirección invertida en Configuración (ScrollDirection,
+    // documentado en learn.microsoft.com touchpad-tuning-guidelines; solo se lee, en cada evento: siempre el vigente y sin sondeo). La rueda de un ratón no se
+    // invierte: Windows da la fuente si el hilo se declara consciente del panel solo durante la pregunta (RegisterTouchpadCapableThread, ordinal 2688).
+    struct Fuente { public int dispositivo, origen; }
+    [DllImport("user32.dll", EntryPoint = "#2688")] static extern bool RegisterTouchpadCapableThread(bool si);
+    [DllImport("user32.dll")] static extern bool GetCurrentInputMessageSource(out Fuente f);
+    static bool PanelInvertido()
+    {
+        if (((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad", "ScrollDirection", 0) as int?) ?? 0) == 0) return false;
+        try
+        {
+            if (!RegisterTouchpadCapableThread(true)) return true;
+            Fuente f; bool raton = GetCurrentInputMessageSource(out f) && f.dispositivo == 2;   // IMDT_MOUSE
+            RegisterTouchpadCapableThread(false);
+            return !raton;
+        }
+        catch (EntryPointNotFoundException) { return true; }   // Windows anterior: se supone el panel
+    }
+    void Rueda(bool horizontal, long wParam, long lParam)
+    {
+        // Los modificadores reales los tiene Android (el gancho se los da): Ctrl+rueda es zoom allí; en metaState de Android (Mayús 1, Alt 2, Ctrl 0x1000).
+        int meta = (teclasAbajo.Contains(42) || teclasAbajo.Contains(54) ? 1 : 0) | (teclasAbajo.Contains(56) || teclasAbajo.Contains(100) ? 2 : 0) | (teclasAbajo.Contains(29) || teclasAbajo.Contains(97) ? 0x1000 : 0);
+        int d = DeltaRueda(wParam, (meta & 0x1000) != 0);
+        if (!horizontal && (wParam & 8) != 0 && d == 0 && GetAsyncKeyState(0x11) >= 0) { Tocado(); Pellizco((short)(wParam >> 16)); return; }
+        Point a;
+        if (d == 0 || !PuntoAndroid(PointToClient(new Point((short)lParam, (short)(lParam >> 16))), Destino(), ancho, alto, out a)) return;
+        Tocado();
+        if (PanelInvertido()) meta |= 4;
+        ControlesCompartidos.Rueda(a.X, a.Y, meta, horizontal ? 0 : d, horizontal ? d : 0);
+    }
+
+    // Pellizco del trackpad: suma de su Ctrl+rueda hasta 200 ms sin eventos (fin del gesto). Escala = 2^(suma/480): 4 muescas = la mitad.
+    // shortcut: Windows no documenta cuánta rueda da cada pellizco; la escala es relativa y el umbral (0,7: unas 2 muescas) está por calibrar con dedos reales.
+    int pellizcoSuma; System.Windows.Forms.Timer pellizcoFin;
+    internal static string EscalaPellizco(int suma) { double e = Math.Pow(2, suma / 480.0); return e <= 0.7 ? Math.Max(0.001, e).ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) : null; }   // solo juntar
+    void Pellizco(int delta)
+    {
+        if (pellizcoFin == null)
+        {
+            pellizcoFin = new System.Windows.Forms.Timer { Interval = 200 };
+            pellizcoFin.Tick += (s, e) => { pellizcoFin.Stop(); string v = EscalaPellizco(pellizcoSuma); pellizcoSuma = 0; if (v != null && enFrente) ControlesCompartidos.Enviar("pellizco", v); };
+        }
+        pellizcoSuma = Math.Max(-100000, Math.Min(100000, pellizcoSuma + delta));
+        pellizcoFin.Stop(); pellizcoFin.Start();
+    }
+
     // Conectar en otro hilo: con Android arrancando, Connect espera ~30 s y en el hilo de la ventana la congelaba (pantalla
     // de carga negra, medido 16/11). Los toques de mientras se pierden; las teclas (p. ej. KEY_WAKEUP) se mandan al conectar.
     // Solo el hilo de la ventana toca entrada y teclasPendientes.
@@ -207,7 +302,7 @@ class VisorVM : Form
                 s.Connect(new HvEndPoint(vmId, Guid.Parse("0000138a-facb-11e6-bd58-64006a7986d3")));   // vsock 5002
                 BeginInvoke((Action)(() =>
                 {
-                    entrada = s;
+                    s.SendTimeout = 100; entrada = s;   // Android sin leer: se corta (y suelta todo) antes de que Windows quite el gancho por lento (300 ms)
                     try { foreach (var t in teclasPendientes) s.Send(t); } catch { }
                     teclasPendientes.Clear();
                     conectando = 0;   // aquí y no antes: un toque entre medias abriría otra conexión (Gemini 16/11)
@@ -227,7 +322,7 @@ class VisorVM : Form
             case 0x47: return 102; case 0x48: return 103; case 0x49: return 104; case 0x4B: return 105; // HOME, UP, PGUP, LEFT
             case 0x4D: return 106; case 0x4F: return 107; case 0x50: return 108; case 0x51: return 109; // RIGHT, END, DOWN, PGDN
             case 0x52: return 110; case 0x53: return 111; case 0x5B: return 125; case 0x5C: return 126; // INSERT, DELETE, META
-            case 0x5D: return 127; default: return 0;                                                  // COMPOSE (menú)
+            case 0x5D: return 127; case 0x37: return 99; default: return 0;                            // COMPOSE (menú), SYSRQ (Impr Pant: captura de Android)
         }
     }
 
@@ -293,11 +388,21 @@ class VisorVM : Form
         {
             long lp = (long)m.LParam; bool abajo = m.Msg == 0x0100 || m.Msg == 0x0104;
             int k = Linux((int)((lp >> 16) & 0xFF), (lp & (1L << 24)) != 0);
+            if (gancho != IntPtr.Zero)
+            {
+                // Con gancho solo llega lo que se dejó a Windows (combinaciones con Win): no es de Android, salvo el "arriba" de una tecla que Android tenga
+                // pulsada. Si el gancho no vio nada en el último segundo, Windows lo quitó por lento (LowLevelHooksTimeout): se vuelve a poner y la tecla se entrega.
+                bool muerto = unchecked((uint)(Environment.TickCount - ultimoGancho)) > 1000;
+                if (muerto) { Gancho(false); Gancho(true); foreach (int x in new System.Collections.Generic.List<int>(teclasAbajo)) Tecla(x, false); if (teclas.Olvidar()) ControlesCompartidos.Enviar("selector", "cancelar,0"); }   // sus "arriba" pudieron perderse
+                if (!abajo || muerto && (GetAsyncKeyState(0x5B) | GetAsyncKeyState(0x5C)) >= 0) Tecla(k, abajo);
+                m.Result = IntPtr.Zero; return;
+            }
             bool alt4 = abajo && m.Msg == 0x0104 && (int)(long)m.WParam == (int)Keys.F4;
             if (alt4) { Cambiar(false); return; }   // Alt+F4 vuelve a Windows (el visor queda residente); Esc es "atrás" en Android
-            Tecla(k, abajo);   // solo sin gancho (si SetWindowsHookEx falló): con él, las teclas no llegan aquí
+            Tecla(k, abajo);   // solo sin gancho (si SetWindowsHookEx falló)
             m.Result = IntPtr.Zero; return;
         }
+        if ((m.Msg == 0x020A || m.Msg == 0x020E) && enFrente) { Rueda(m.Msg == 0x020E, (long)m.WParam, (long)m.LParam); m.Result = IntPtr.Zero; return; }   // WM_MOUSEWHEEL / WM_MOUSEHWHEEL
         if (medir && m.Msg >= WM_POINTERUPDATE && m.Msg <= WM_POINTERUP) MedirEntrada((uint)((long)m.WParam & 0xFFFF));
         if (m.Msg == 0x0246) punteros.Add((int)((long)m.WParam & 0xFFFF));   // dedos y pluma puestos (E25: no cambiar Hz con uno puesto)
         if (m.Msg == 0x0247 || m.Msg == 0x024A || m.Msg == 0x024C) punteros.Remove((int)((long)m.WParam & 0xFFFF));   // arriba, fuera de rango (pluma), trazo perdido
@@ -311,6 +416,7 @@ class VisorVM : Form
             if (id == dedoTiron && cortina != null) Cortina(muestraDy, true);   // la cortina a medias se abre o se cierra
             else if (id == dedoTiron) { dedoTiron = -1; temporizadorTiron.Stop(); SoltarLinea(); }   // sin esto el gesto quedaba tomado y el siguiente toque dejaba un dedo fantasma en Android
             inicioDedo.Remove(id); ultimoDedo.Remove(id);
+            dosDedos.Evento(3, id, Point.Empty, (uint)Environment.TickCount);   // trazo perdido: ese toque no cuenta
             if (dedos.TryGetValue(id, out r)) { EnviarToque(2u, r, Point.Empty); dedos.Remove(id); }
             else if (id == plumaId) { EnviarToque(4u, 0, Point.Empty, -1, 0); plumaId = -1; }   // solo la pluma: no cortar su trazo por otro puntero
         }
@@ -320,12 +426,19 @@ class VisorVM : Form
         {
             Pluma(m.Msg, (int)((long)m.WParam & 0xFFFF)); m.Result = IntPtr.Zero; return;
         }
-        if (m.Msg >= WM_POINTERUPDATE && m.Msg <= WM_POINTERUP)
+        if (m.Msg >= WM_POINTERUPDATE && m.Msg <= WM_POINTERUP && !(GetPointerType((uint)((long)m.WParam & 0xFFFF), out tipoPuntero) && tipoPuntero == 5))   // PT_TOUCHPAD: a Windows, que lo hace rueda
         {
             int id = (int)((long)m.WParam & 0xFFFF);
             long lp = (long)m.LParam;
             var p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
             Tocado();   // también los gestos del visor (tirón de la cortina, bordes): 120 Hz mientras el dedo se mueve
+            InfoPunteroMedida pm;   // pantalla táctil: doble toque de dos dedos = captura de Android; los toques siguen a Android (no se retienen)
+            if (capturaDosDedos && tipoPuntero == 2)
+            {
+                bool info = GetPointerInfoMedida((uint)id, out pm);   // sin datos o cancelado (POINTER_FLAG_CANCELED): ese toque no cuenta
+                if (dosDedos.Evento(!info || (pm.flags & 0x8000) != 0 ? 3 : m.Msg - WM_POINTERUPDATE, id, pm.himetric, info && pm.tiempo != 0 ? pm.tiempo : (uint)Environment.TickCount))
+                { Tecla(99, true); Tecla(99, false); }   // KEY_SYSRQ, como la tecla de captura (sin cambiar el agente)
+            }
             if (Gesto(m.Msg, id, p)) { m.Result = IntPtr.Zero; return; }
             if (m.Msg == WM_POINTERDOWN && !dedos.ContainsKey(id))
             {
@@ -366,7 +479,13 @@ class VisorVM : Form
     // shortcut: el vídeo de 25/50 fps va a 48/60 Hz (el panel no tiene 50 Hz), pasar a 100 Hz si alguien nota el tirón.
     static readonly bool hzAdaptativa = Environment.GetEnvironmentVariable("SURFACEDUAL_HZ_ADAPTATIVA") != "0";
     internal static int HzPara(double fps, bool tocando) { return tocando || fps > 63 ? 120 : fps > 26 ? 60 : 48; }
-    int hzPuesta, hzUsuario, hzContenido = 120, hzCandidata, ticsCandidata, cuadrosHz, ultimaEntradaMs;
+    int hzPuesta, hzUsuario, hzCandidata, hzCandidataMs, cuadrosHz, ultimaEntradaMs;
+    volatile int hzPedidoMs;   // escrito por el hilo de red, leído por el de interfaz
+    volatile int hzContenido = 120;   // los lee el hilo de red (cuadros) y los escribe el de la ventana
+    volatile bool hzActivo;   // Android delante con frecuencia adaptativa (relojHz puede estar parado en el mínimo y esto sigue siendo cierto)
+    // Tras el último toque se mantienen 120 Hz este tiempo: el siguiente toque cae casi siempre dentro y el primer gesto ya va a 120 Hz (cambiar la
+    // frecuencia con el dedo puesto corta el toque inyectado, E25; con dedo real sin medir). Coste: ~1,4 W (120 frente a 48 Hz) durante 4 s extra por toque.
+    const int GraciaToqueMs = 6000;
     volatile int hzSf, hzSfMs;   // Hz activos de SurfaceFlinger (Cuadro.reservado[1], composer.cpp) y cuándo llegaron; sin cabecera reciente manda el conteo de cuadros
     bool modoTemporal, virtualPuesta, hzPendiente;
     readonly System.Collections.Generic.HashSet<int> punteros = new System.Collections.Generic.HashSet<int>();
@@ -405,17 +524,21 @@ class VisorVM : Form
     }
     readonly Stopwatch cronoHz = Stopwatch.StartNew();
     System.Windows.Forms.Timer relojHz;
-    void AdaptarHz(object o, EventArgs e)   // cada 500 ms con Android delante
+    // Por eventos: sube al momento (un toque en Tocado(), un cuadro que pide más Hz en el hilo de red) y baja tras 3 s. El temporizador solo corre
+    // mientras la frecuencia no está en el mínimo (1 vez/s, 2/s con una bajada en espera) y se para al asentarse en 48 Hz: reposo sin despertares.
+    void AdaptarHz(object o, EventArgs e)
     {
         double s = cronoHz.Elapsed.TotalSeconds; cronoHz.Restart();
         int n = Interlocked.Exchange(ref cuadrosHz, 0);
-        if (!enFrente || ControlesCompartidos.Lectura || s <= 0) return;
-        bool toque = dedos.Count > 0 || unchecked((uint)(Environment.TickCount - ultimaEntradaMs)) < 2000; int sf = hzSf;
+        if (!enFrente || ControlesCompartidos.Lectura || s <= 0) { relojHz.Stop(); return; }   // en Modo lectura la frecuencia es fija (48): sin temporizador; al salir, Pantalla120 lo vuelve a armar
+        bool toque = dedos.Count > 0 || unchecked((uint)(Environment.TickCount - ultimaEntradaMs)) < GraciaToqueMs; int sf = hzSf;
         // SurfaceFlinger manda los Hz del PANEL (48/60/120), no fps de vídeo: se usan tal cual (HzPara subiría 48 a 60); sin cabecera reciente, el conteo de cuadros.
         int hz = toque ? 120 : sf > 0 && unchecked(Environment.TickCount - hzSfMs) < 1500 ? (sf <= 48 ? 48 : sf <= 60 ? 60 : 120) : HzPara(n / s, false);
         // Subir, al momento; bajar, solo tras 3 s seguidos pidiendo lo mismo (un vídeo que carga o una pausa corta no mueven el panel).
-        if (hz != hzCandidata) { hzCandidata = hz; ticsCandidata = 0; }
-        if (hz > hzContenido || hz < hzContenido && ++ticsCandidata >= 6) { hzContenido = hz; Pantalla120(true); }
+        if (hz != hzCandidata) { hzCandidata = hz; hzCandidataMs = Environment.TickCount; }
+        if (hz > hzContenido || hz < hzContenido && unchecked(Environment.TickCount - hzCandidataMs) >= 3000) { hzContenido = hz; Pantalla120(true); }
+        if (hzContenido == 48 && hzCandidata == 48) relojHz.Stop();   // asentado en el mínimo: sin temporizador hasta un toque o un cuadro que pida más
+        else relojHz.Interval = hzCandidata != hzContenido ? 500 : 1000;
     }
     void Pantalla120(bool si)
     {
@@ -424,9 +547,10 @@ class VisorVM : Form
             throw new InvalidOperationException("HzPara");   // autoprueba
         if (hzAdaptativa)
         {
-            if (relojHz == null) { relojHz = new System.Windows.Forms.Timer { Interval = 500 }; relojHz.Tick += AdaptarHz; }
-            if (!si || !relojHz.Enabled) { hzContenido = 120; hzCandidata = ticsCandidata = 0; cuadrosHz = 0; cronoHz.Restart(); }   // al volver a Android se empieza en 120 Hz y de cero
-            relojHz.Enabled = si;
+            if (relojHz == null) { relojHz = new System.Windows.Forms.Timer { Interval = 1000 }; relojHz.Tick += AdaptarHz; }
+            if (!si || !hzActivo) { hzContenido = 120; hzCandidata = 0; cuadrosHz = 0; cronoHz.Restart(); }   // al volver a Android se empieza en 120 Hz y de cero
+            hzActivo = si;
+            if (si && !ControlesCompartidos.Lectura) relojHz.Start(); else relojHz.Stop();
         }
         // Modo lectura de Android (ESTADO 116 y 125): 48 Hz fijos. Medido 18/11 en este panel OLED con página quieta:
         // 120 -> 60 Hz ahorra ~0,4 W y 120 -> 48 Hz ~0,7-1,0 W (30 Hz no ahorra más).
@@ -469,7 +593,19 @@ class VisorVM : Form
     // KEY_WAKEUP (143): Android pudo dormirse (doble toque en el launcher = dormir) y sin esto se quedaba negro; despierto,
     // Android la descarta (no llega a las apps).
     void Despertar() { Tecla(143, true); Tecla(143, false); }
-    protected override void OnActivated(EventArgs e) { enFrente = true; if (ControlesCompartidos.Lectura) ThreadPool.QueueUserWorkItem(_ => Silencioso()); Pantalla120(true); Gancho(true); GestosWindows(false); Despertar(); Invalidate(); base.OnActivated(e); }
+    // Cambio instantaneo: SetDisplayConfig (~28 ms, y corta el toque en curso) sale del camino critico: primero el cuadro y los toques,
+    // 150 ms despues (un solo disparo, sin sondeo) la frecuencia. Si mientras tanto se desactivo, no se hace nada. Los gestos de Windows se quitan al momento.
+    System.Windows.Forms.Timer diferido;
+    protected override void OnActivated(EventArgs e)
+    {
+        enFrente = true; if (ControlesCompartidos.Lectura) ThreadPool.QueueUserWorkItem(_ => Silencioso());
+        Gancho(true); teclas.Entrar(GetAsyncKeyState(0x5B) < 0, GetAsyncKeyState(0x5C) < 0);
+        if (tabVuelta) { tabVuelta = false; teclas.TabPulsado = true; }   // Win+Tab desde Windows: la repetición de ese Tab no debe devolver a Windows GestosWindows(false); Despertar(); Invalidate(); base.OnActivated(e);
+        if (trackpad == null) trackpad = new GestoTrackpad(o => { try { BeginInvoke((Action)(() => TresDedos(o))); } catch (InvalidOperationException) { } });
+        trackpad.Activar(true);
+        if (diferido == null) { diferido = new System.Windows.Forms.Timer { Interval = 150 }; diferido.Tick += (s, a) => { diferido.Stop(); if (enFrente && !pausada) Pantalla120(true); }; }
+        diferido.Stop(); diferido.Start();
+    }
 
     // Gestos táctiles de 3 y 4 dedos: con Android delante son de Android (Recientes, etc.), no de Windows (cambiar de app,
     // vista de tareas), y no sacan de Android (pedido del usuario 16/11). No hay opción por ventana (Microsoft: solo el
@@ -512,8 +648,8 @@ class VisorVM : Form
         catch (Exception) { }
     }
 
-    // ---- Teclado entero para Android mientras está delante (WH_KEYBOARD_LL, como el Visor de QEMU): la tecla Windows
-    // (= cajón de apps), Alt+Tab, Alt+F4, etc. van a Android. Quedan para Windows: Win+L (bloquear) y Ctrl+Alt+Supr.
+    // ---- Teclado para Android mientras está delante (WH_KEYBOARD_LL, como el Visor de QEMU): Alt+Tab, Alt+F4, etc. van a Android.
+    // Quedan para Windows las combinaciones con Win y Ctrl+Alt+Supr (no pasa por ganchos). Quién se lleva cada tecla lo decide TeclasVisor (Teclas.cs).
     delegate IntPtr GanchoTeclado(int codigo, IntPtr mensaje, IntPtr datos);
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int tipo, GanchoTeclado cb, IntPtr modulo, uint hilo);
     [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr g);
@@ -523,12 +659,13 @@ class VisorVM : Form
     [DllImport("user32.dll")] static extern uint MapVirtualKey(uint c, uint t);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string n);
     [StructLayout(LayoutKind.Sequential)] struct TeclaLL { public uint vk, scan, flags, tiempo; public UIntPtr extra; }
-    IntPtr gancho;
-    bool winAbajo, winSolo;
+    IntPtr gancho; int ultimoGancho;   // cuándo vio el gancho la última tecla
+    static readonly UIntPtr marcaPropia = (UIntPtr)0x53445657u;   // teclas que inyecta el propio visor: el gancho las deja pasar
+    readonly TeclasVisor teclas = new TeclasVisor();
     GanchoTeclado cbGancho;   // campo: que el GC no recoja el delegado que llama Windows
     void Gancho(bool poner)
     {
-        if (poner && gancho == IntPtr.Zero) { cbGancho = Teclado; gancho = SetWindowsHookEx(13, cbGancho, GetModuleHandle(null), 0); }
+        if (poner && gancho == IntPtr.Zero) { ultimoGancho = Environment.TickCount; cbGancho = Teclado; gancho = SetWindowsHookEx(13, cbGancho, GetModuleHandle(null), 0); }
         else if (!poner && gancho != IntPtr.Zero) { UnhookWindowsHookEx(gancho); gancho = IntPtr.Zero; }
     }
     IntPtr Teclado(int codigo, IntPtr mensaje, IntPtr datos)
@@ -537,25 +674,73 @@ class VisorVM : Form
         if (codigo < 0 || GetForegroundWindow() != Handle || (msg != 0x100 && msg != 0x101 && msg != 0x104 && msg != 0x105))
             return CallNextHookEx(gancho, codigo, mensaje, datos);
         var t = (TeclaLL)Marshal.PtrToStructure(datos, typeof(TeclaLL));
-        bool win = ((GetAsyncKeyState(0x5B) | GetAsyncKeyState(0x5C)) & 0x8000) != 0, abajo = msg == 0x100 || msg == 0x104;
-        if ((t.vk == 0x4C && win) || (t.vk == 0x2E && (GetAsyncKeyState(0x11) & GetAsyncKeyState(0x12) & 0x8000) != 0))
-            return CallNextHookEx(gancho, codigo, mensaje, datos);
-        // Sin atajos para cambiar de sistema (pedido del usuario 16/11): solo el botón "Cambiar a Windows" o poner el teclado.
-        // Tecla Windows sola = cajón de apps de Android (como Inicio en Windows); con otra tecla, META para Android.
-        if (t.vk == 0x5B || t.vk == 0x5C)
-        {
-            if (abajo) { if (!winAbajo) winAbajo = winSolo = true; }
-            else { winAbajo = false; if (winSolo) ControlesCompartidos.Enviar("panel", "cajon"); else Tecla(125, false); winSolo = false; }
-            return (IntPtr)1;
-        }
-        if (winAbajo && winSolo && abajo) { winSolo = false; Tecla(125, true); }
+        ultimoGancho = Environment.TickCount;
+        if (t.extra == marcaPropia) return CallNextHookEx(gancho, codigo, mensaje, datos);
+        bool abajo = msg == 0x100 || msg == 0x104, ya = GetAsyncKeyState((int)t.vk) < 0;
+        // Teclas falsas de Windows (scan con 0x200: el Ctrl de AltGr y la Mayús alrededor del teclado numérico): no son de nadie.
+        if ((t.scan & 0x200) != 0) return abajo || !ya ? (IntPtr)1 : CallNextHookEx(gancho, codigo, mensaje, datos);
         // El teclado táctil de Windows y SendInput por VK llegan con scan 0.
         // Botones físicos de volumen de la Surface y teclas multimedia: a Android por su tecla virtual (antes se perdían:
         // su scan extendido no estaba en Linux()). Android mueve su volumen y el agente lo lleva a Windows.
-        int media = t.vk == 0xAF ? 115 : t.vk == 0xAE ? 114 : t.vk == 0xAD ? 113 : t.vk == 0xB0 ? 163 : t.vk == 0xB1 ? 165 : t.vk == 0xB2 ? 166 : t.vk == 0xB3 ? 164 : 0;
-        if (media != 0) { Tecla(media, abajo); return (IntPtr)1; }
-        Tecla(Linux((int)(t.scan != 0 ? t.scan : MapVirtualKey(t.vk, 0)), (t.flags & 1) != 0), abajo);
+        int k = t.vk == 0xAF ? 115 : t.vk == 0xAE ? 114 : t.vk == 0xAD ? 113 : t.vk == 0xB0 ? 163 : t.vk == 0xB1 ? 165 : t.vk == 0xB2 ? 166 : t.vk == 0xB3 ? 164
+            : Linux((int)(t.scan != 0 ? t.scan : MapVirtualKey(t.vk, 0)), (t.flags & 1) != 0);
+        // La tecla física (scan), no la virtual: el numérico cambia de VK con Mayús entre pulsar y soltar, y las dos Intro comparten VK.
+        teclas.Escritorio = ControlesCompartidos.Escritorio;
+        var q = teclas.Paso(t.vk, t.scan != 0 ? t.scan | (t.flags & 1) << 16 : t.vk << 20, abajo, ref k, ya, GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0, GetAsyncKeyState(0x10) < 0);
+        // Modificadores que ya tenía Android al pulsar Win: se le sueltan y pasan a Windows (Mayús y luego Win+S también es Win+Mayús+S).
+        foreach (var d in teclas.Devueltas) { Tecla(d.Value, false); keybd_event((byte)d.Key, (byte)MapVirtualKey(d.Key, 0), d.Key == 0xA3 || d.Key == 0xA5 ? 1u : 0u, marcaPropia); }
+        // Tecla sin función entre medias: Windows no toma Win como pulsada sola y no abre Inicio (ni al soltar Win tras Copilot).
+        if ((q & TeclasVisor.Que.Mascara) != 0) { keybd_event(0xE8, 0, 0, marcaPropia); keybd_event(0xE8, 0, 2, marcaPropia); }
+        if ((q & TeclasVisor.Que.Inicio) != 0 && !ControlesCompartidos.Enviar("panel", "inicio")) { Tecla(172, true); Tecla(172, false); }   // el agente: HOME, o la ventana de apps si ya está en el inicio; sin agente, HOME (KEY_HOMEPAGE, Generic.kl)
+        if ((q & TeclasVisor.Que.Gemini) != 0) ControlesCompartidos.Enviar("panel", "gemini");
+        if ((q & TeclasVisor.Que.Ventana) != 0) ControlesCompartidos.Enviar("ventana", teclas.Orden);     // modo escritorio: Win+flechas, Win+D, Alt+F4
+        if ((q & TeclasVisor.Que.Selector) != 0) ControlesCompartidos.Enviar("selector", teclas.Orden);   // modo escritorio: Alt+Tab
+        if ((q & TeclasVisor.Que.Captura) != 0) { Tecla(99, true); Tecla(99, false); }   // KEY_SYSRQ: captura de pantalla de Android (PhoneWindowManager)
+        if ((q & TeclasVisor.Que.AWindows) != 0) BeginInvoke((Action)(() => Cambiar(false)));   // Win+Tab: a Windows (la máscara ya evita su menú Inicio)
+        if ((q & TeclasVisor.Que.Windows) != 0) return CallNextHookEx(gancho, codigo, mensaje, datos);
+        if ((q & TeclasVisor.Que.Nada) == 0) Tecla(k, abajo);
         return (IntPtr)1;
+    }
+    // Win+Tab con Windows delante = volver a Android (dueño, 2/12). Gancho aparte, puesto mientras viva el Visor (sin Visor o con Android apagado,
+    // que cierra el Visor, Win+Tab es el de Windows); solo mira Tab con Win pulsada y lo demás pasa sin tocar. No cambia ningún ajuste de Windows.
+    IntPtr ganchoVuelta; GanchoTeclado cbVuelta; bool tabVuelta;
+    void PonerGanchoVuelta()
+    {
+        teclas.WinTab = ((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "WinTab", 1) as int?) ?? 1) != 0;
+        if (teclas.WinTab) { cbVuelta = Vuelta; ganchoVuelta = SetWindowsHookEx(13, cbVuelta, GetModuleHandle(null), 0); }
+    }
+    IntPtr Vuelta(int codigo, IntPtr mensaje, IntPtr datos)
+    {
+        if (codigo >= 0 && !enFrente)
+        {
+            var t = (TeclaLL)Marshal.PtrToStructure(datos, typeof(TeclaLL));
+            int msg = mensaje.ToInt32(); bool abajo = msg == 0x100 || msg == 0x104;
+            if (t.vk == 0x09 && t.extra != marcaPropia && (tabVuelta || abajo && (GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0)))
+            {
+                if (abajo && !tabVuelta) { keybd_event(0xE8, 0, 0, marcaPropia); keybd_event(0xE8, 0, 2, marcaPropia); BeginInvoke((Action)(() => Cambiar(true))); }   // sin la máscara, soltar Win abriría Inicio
+                tabVuelta = abajo; return (IntPtr)1;
+            }
+        }
+        return CallNextHookEx(ganchoVuelta, codigo, mensaje, datos);
+    }
+    // Tras Win+L el "arriba" de Win se queda en la pantalla de bloqueo y Windows puede creerla pulsada al volver: se suelta (con la máscara, sin abrir Inicio).
+    static void SoltarWin()
+    {
+        foreach (byte w in new byte[] { 0x5B, 0x5C })
+            if (GetAsyncKeyState(w) < 0) { keybd_event(0xE8, 0, 0, marcaPropia); keybd_event(0xE8, 0, 2, marcaPropia); keybd_event(w, 0, 1 | 2, marcaPropia); }
+    }
+    // Trackpad (Trackpad.cs): tres dedos arriba = Recientes (se queda), abajo = inicio (HOME: la app se encoge a su sitio y sigue en Recientes),
+    // toque de tres dedos = ventana de apps del launcher.
+    GestoTrackpad trackpad;
+    readonly DosDedos dosDedos = new DosDedos(id => { InfoPunteroMedida q; return GetPointerInfoMedida((uint)id, out q) && (q.flags & 4) != 0; });   // ¿sigue en contacto? (POINTER_FLAG_INCONTACT)
+    readonly bool capturaDosDedos = ((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "CapturaDosDedos", 1) as int?) ?? 1) != 0;   // 0 = apagado (al abrir el Visor)
+    void TresDedos(string o)
+    {
+        if (o.StartsWith("selector ")) { ControlesCompartidos.Enviar("selector", o.Substring(9)); return; }   // también el "cancelar" de cuando la ventana ya no está delante
+        if (!enFrente) return;
+        if (o == "inicio" && ControlesCompartidos.Escritorio) ControlesCompartidos.Enviar("ventana", "escritorio");   // modo escritorio: mostrar el escritorio, como Windows
+        else if (o == "inicio") { Tecla(172, true); Tecla(172, false); }   // KEY_HOMEPAGE -> HOME (Generic.kl)
+        else ControlesCompartidos.Enviar("panel", o);
     }
     // Una tecla a Android; las repeticiones de Windows se ignoran (el teclado uinput tiene EV_REP: Android repite solo).
     void Tecla(int k, bool abajo)
@@ -603,8 +788,11 @@ class VisorVM : Form
     {
         foreach (int k in teclasAbajo) EnviarToque(3u, k, Point.Empty, 0);
         teclasAbajo.Clear();
-        winAbajo = winSolo = false;
+        tabVuelta = teclas.TabPulsado;   // Win+Tab a Windows: la repetición de ese Tab no debe traer de vuelta a Android
+        if (teclas.Olvidar()) ControlesCompartidos.Enviar("selector", "cancelar,0");   // sin el "arriba" de Alt, la tira de Alt+Tab no se cerraría
+        if (diferido != null) diferido.Stop();   // el 120 Hz pendiente de OnActivated ya no corresponde
         Gancho(false);
+        if (trackpad != null) trackpad.Activar(false);
         GestosWindows(true);
         Pantalla120(false);
         enFrente = false; if (ControlesCompartidos.Lectura) ThreadPool.QueueUserWorkItem(_ => Silencioso());
@@ -647,7 +835,7 @@ class VisorVM : Form
         get
         {
             if (temporizadorTironCampo != null) return temporizadorTironCampo;
-            temporizadorTironCampo = new System.Windows.Forms.Timer { Interval = 20 };
+            temporizadorTironCampo = new System.Windows.Forms.Timer { Interval = 121 };
             temporizadorTironCampo.Tick += (s, e) =>
             {
                 // subió más de 150 px y lleva 130 ms casi quieto (menos de 30 px, ~230 px/s: la pausa de Pixel/One UI): recientes
@@ -662,6 +850,10 @@ class VisorVM : Form
                 else if (quieto && Environment.TickCount - tInicioTiron > 350)
                 { dedoTiron = -1; temporizadorTironCampo.Stop(); lineaAvisada = false; ControlesCompartidos.Enviar("panel", "circulo"); }
                 else if (quieto && !lineaAvisada && Environment.TickCount - tInicioTiron > 120) { lineaAvisada = true; ControlesCompartidos.Enviar("linea", "mantener"); }
+                // Sin sondeo a 20 ms: el siguiente despertar es el próximo plazo (120/350 ms desde que empezó, 130 ms desde el último movimiento), máximo 130 ms.
+                int ahora = Environment.TickCount, sig = 130;
+                foreach (int plazo in new[] { tInicioTiron + 121 - ahora, tInicioTiron + 351 - ahora, movTiron + 131 - ahora }) if (plazo > 0 && plazo < sig) sig = plazo;
+                temporizadorTironCampo.Interval = Math.Max(8, sig);
             };
             return temporizadorTironCampo;
         }
@@ -736,7 +928,7 @@ class VisorVM : Form
             if (dedos.Count == 0 && dedoTiron == -1 && (arriba || abajo))
             {
                 dedoTiron = id; inicioTiron = ultimoTiron = anclaTiron = p; tironArriba = arriba; movTiron = tInicioTiron = Environment.TickCount; lineaAvisada = false;
-                if (!arriba) temporizadorTiron.Start();
+                if (!arriba) { temporizadorTiron.Interval = 121; temporizadorTiron.Start(); }
                 return true;
             }
             bool bIzq = rx >= 0 && rx <= 40, bDer = rx >= d.Width - 40 && rx <= d.Width;
@@ -886,6 +1078,7 @@ class VisorVM : Form
             despertarRender.WaitOne();
             Action a;
             while (!terminar && trabajosRender.TryDequeue(out a)) { try { a(); } catch { } }
+            // shortcut: también con un afinado a medias (el corte es de 1-2/255 y dura hasta la franja siguiente): sin este Present la ventana destapada queda negra, quizá con la VM en pausa.
             if (repintar && !terminar) { repintar = false; try { pantalla.Presentar(ClientSize, Destino()); } catch { } }
         }
     }
@@ -936,6 +1129,7 @@ class VisorVM : Form
         Avisos.Iniciar(this, () => visible.WaitOne(0), e => estadosVm.Add(e), () => pedirMostrar.Set(), ReconectarLauncher);
         new Thread(HiloLauncher) { IsBackground = true }.Start();
         new Thread(HiloResidente) { IsBackground = true }.Start();
+        PonerGanchoVuelta();
         new Thread(HiloVm) { IsBackground = true }.Start();
         // Diagnóstico sin quitarle la pantalla al usuario: Local\SurfaceDualVisorVM.Captura -> %TEMP%\visorvm_captura.png.
         new Thread(() =>
@@ -951,13 +1145,17 @@ class VisorVM : Form
     // La Bandeja pide el cambio con estos eventos; si no existen (Visor cerrado) usa los scripts en frío.
     readonly EventWaitHandle pedirMostrar = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SurfaceDualVisorVM.Mostrar");
     readonly EventWaitHandle pedirOcultar = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SurfaceDualVisorVM.Ocultar");
+    // Modo escritorio de Android (F7/plan/modo_escritorio_diseno.md §14): la Bandeja ofrece el botón solo si existe el primero; quitar el teclado pone el segundo.
+    readonly EventWaitHandle pedirEscritorio = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SurfaceDualVisorVM.Escritorio");
+    readonly EventWaitHandle escritorioFuera = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SurfaceDualVisorVM.EscritorioFuera");
     readonly System.Collections.Concurrent.BlockingCollection<ushort> estadosVm = new System.Collections.Concurrent.BlockingCollection<ushort>();
     void HiloResidente()
     {
-        var h = new WaitHandle[] { pedirMostrar, pedirOcultar };
+        var h = new WaitHandle[] { pedirMostrar, pedirOcultar, pedirEscritorio, escritorioFuera };
         while (!terminar)
         {
             int i = WaitHandle.WaitAny(h);
+            if (i >= 2) { ControlesCompartidos.PedirEscritorio(i == 2 ? "1" : "0"); continue; }   // el agente responde con lo que quedó; sin agente, al reconectar
             try { BeginInvoke((Action)(() => Cambiar(i == 0))); } catch (InvalidOperationException) { return; }   // ventana cerrada
         }
     }
@@ -996,13 +1194,14 @@ class VisorVM : Form
     {
         var reloj = Stopwatch.StartNew(); var pasos = new System.Text.StringBuilder();
         Action<string> t = n => pasos.AppendFormat(" {0}={1:F1}", n, reloj.Elapsed.TotalMilliseconds);   // sub-tiempos acumulados (ms), a visorvm_tiempos.log
+        var ventanaPrevia = ContinuarAqui.Anotar(mostrar);   // la de delante, antes de que el Visor la tape
         if (mostrar)
         {
             autoApagado.Stop(); pausada = false;
             Show(); t("show"); WindowState = FormWindowState.Maximized; t("maximizar"); ForzarFrente(); t("frente");
             visible.Set();
             estadosVm.Add(2); t("reanudar");   // reanudar después de mostrar: la ventana aparece ya con el último cuadro
-            Enlace.Mostrado(true); t("enlace");   // Android vuelve a recibir el estado de Windows (volumen, brillo, ...)
+            Enlace.Mostrado(true); t("enlace"); ContinuarAqui.Ofrecer(ventanaPrevia);   // Android vuelve a recibir el estado de Windows (volumen, brillo, ...)
             Avisos.Mostrado(); ReconectarLauncher(); t("avisos");   // fin de las ventanas de avisos; la conexión con el launcher murió en la pausa
             ThreadPool.QueueUserWorkItem(_ => Silencioso());   // fuera del hilo de la ventana: el cambio sigue en ~12 ms
         }
@@ -1322,6 +1521,7 @@ class VisorVM : Form
                         // La cortina escribe una línea por movimiento desde el hilo de la ventana: sin Nagle y sin quedarse esperando.
                         c.NoDelay = true; c.SendTimeout = 100; escribirLauncher = escribir;
                         MusicaCompartida.Escribir = escribir; MusicaCompartida.Pedir();   // la música de Android, a los controles de Windows
+                        try { ultimaTema = LineaTema(); escribir(ultimaTema); } catch (Exception) { }   // tema, acento y movimiento de Windows para el launcher
                         // Líneas con tope de 96 KB antes de interpretarlas (vienen de Android; la carátula de "media" ocupa hasta
                         // ~64 KB): la que se pasa se descarta entera.
                         var l = new System.Text.StringBuilder(); var buf = new byte[4096]; bool larga = false; int n;
@@ -1345,6 +1545,23 @@ class VisorVM : Form
         }
     }
 
+    // Tema de Windows para el launcher: "tema <claro|oscuro> <RRGGBB> <1|0>" (apps claras u oscuras, acento del usuario como lo usan los botones de Windows 11,
+    // y 0 si "Efectos de animación" está apagado = Reducir movimiento). Al conectar y cuando Windows cambia el color o el tema (evento, sin sondeo).
+    // "Efectos de animación" de Windows 11 (UISettings.AnimationsEnabled); sin WinRT, el interruptor general de efectos.
+    internal static bool AnimacionesWindows() { try { return new Windows.UI.ViewManagement.UISettings().AnimationsEnabled; } catch (Exception) { return SystemInformation.UIEffectsEnabled; } }
+    static string ultimaTema;   // Windows avisa varias veces por un mismo cambio: solo se manda si cambió la línea
+    static string LineaTema()
+    {
+        bool claro = ((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 0) as int?) ?? 0) != 0;
+        byte r = 0x60, g = 0xCD, b = 0xFF;   // el de siempre si Windows no responde
+        try
+        {
+            var c = new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentLight2);   // el launcher es siempre oscuro (Tema.java)
+            r = c.R; g = c.G; b = c.B;
+        }
+        catch (Exception) { }
+        return string.Format("tema {0} {1:X2}{2:X2}{3:X2} {4}", claro ? "claro" : "oscuro", r, g, b, AnimacionesWindows() ? 1 : 0);
+    }
     volatile TcpClient launcher;
     volatile Action<string> escribirLauncher;   // línea al launcher por 4445 (null sin conexión)
     readonly AutoResetEvent reconectarLauncher = new AutoResetEvent(false);
@@ -1394,6 +1611,8 @@ class VisorVM : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        if (diferido != null) diferido.Dispose();
+        Gancho(false); if (trackpad != null) trackpad.Activar(false);
         terminar = true;
         visible.Reset();
         GestosWindows(true);
@@ -1468,7 +1687,16 @@ class VisorVM : Form
                     int nRect = (int)BitConverter.ToUInt32(cabecera, 24);
 
                     uint version = BitConverter.ToUInt32(cabecera, 4);
-                    uint hzCab = BitConverter.ToUInt32(cabecera, 36); if (hzCab >= 1 && hzCab <= 240) { hzSf = (int)hzCab; hzSfMs = Environment.TickCount; }
+                    uint hzCab = BitConverter.ToUInt32(cabecera, 36);
+                    if (hzCab >= 1 && hzCab <= 240)
+                    {
+                        hzSf = (int)hzCab; hzSfMs = Environment.TickCount;
+                        int pide = hzCab <= 48 ? 48 : hzCab <= 60 ? 60 : 120, ahora = Environment.TickCount;
+                        if (hzActivo && !ControlesCompartidos.Lectura && pide > hzContenido && unchecked((uint)(ahora - hzPedidoMs)) > 100)   // sube al momento; bajar lo hace el temporizador
+                        { hzPedidoMs = ahora; try { BeginInvoke((Action)(() => AdaptarHz(null, EventArgs.Empty))); } catch (InvalidOperationException) { } }
+                    }
+                    else if (hzActivo && !ControlesCompartidos.Lectura && unchecked((uint)(Environment.TickCount - hzPedidoMs)) > 500)   // sin cabecera de Hz: manda el conteo de cuadros; sin esto un temporizador parado no se enteraría
+                    { hzPedidoMs = Environment.TickCount; try { BeginInvoke((Action)(() => AdaptarHz(null, EventArgs.Empty))); } catch (InvalidOperationException) { } }
                     int escala = version == 1 ? 1 : (int)BitConverter.ToUInt32(cabecera, 28);
                     bool v4 = version == 4;   // capa de vídeo DEVICE: registro de 52 bytes; nRect puede ser 0
                     bool bc1 = (version == 3 || v4) && BitConverter.ToUInt32(cabecera, 20) == 71;
@@ -1562,7 +1790,7 @@ class VisorVM : Form
                     // Hilo de render propio (29/11): subir, dibujar y Present salen del hilo de la ventana, que queda libre para los toques.
                     // El ack se manda al terminar de subir (los búferes ya están consumidos) y no al acabar el Present: la red lee el
                     // cuadro siguiente mientras el panel espera su vsync. Como mucho un cuadro en vuelo: Android sigue marcando el paso.
-                    bool subidoOk = false;
+                    bool subidoOk = false, aMedias = AfinadoAMedias(cabecera);   // aquí y no en el hilo de render: tras subido.Set la red ya reescribe la cabecera
                     long tRecibido = Stopwatch.GetTimestamp();
                     var subido = new ManualResetEventSlim(false);   // uno por cuadro: el Set tardío de un cuadro no despierta la espera del siguiente
                     EnRender(() =>
@@ -1582,7 +1810,7 @@ class VisorVM : Form
                                 pantalla.Video(hayVideo, videoDestino, videoRecorte, videoAncho, videoAlto, videoNuevo ? bufVideo : null);
                             }
                             subidoOk = true; subido.Set();
-                            if (!sinPresentar && !enFondo) presentado = pantalla.Presentar(ClientSize, Destino());   // en fondo: recibe y guarda, sin ventana
+                            if (!sinPresentar && !enFondo && !aMedias) presentado = pantalla.Presentar(ClientSize, Destino());   // en fondo: recibe y guarda, sin ventana
                             msActualizacion += reloj.Elapsed.TotalMilliseconds;
                             if (!presentado) { try { sockActual?.Close(); } catch { } return; }   // sin Present no hay cuadro bueno: cerrar fuerza la reconexión y la pantalla completa
                             if (!primerCuadro)   // tiempo de cambio Windows -> Android (lo lee medir.ps1)
@@ -1655,14 +1883,9 @@ class VisorVM : Form
     DateTime apagadaDesde = DateTime.MaxValue; bool vistaEncendida;
     bool AndroidApagado()
     {
-        bool apagada = false;
-        try
-        {
-            using (var b = new ManagementObjectSearcher(@"root\virtualization\v2",
-                "SELECT EnabledState FROM Msvm_ComputerSystem WHERE Name='" + vmId.ToString().ToUpperInvariant() + "'"))
-                foreach (ManagementObject o in b.Get()) apagada = Convert.ToUInt16(o["EnabledState"]) == 3;   // 3 = apagada
-        }
-        catch (Exception) { }
+        int estado; DateTime cambio; long encendidaMs;
+        bool apagada = EstadoVm(vmId, out estado, out cambio, out encendidaMs) && estado == 3;   // 3 = apagada
+        var arranque = encendiendo; if (arranque != null && estado != 0) arranque.Vm(estado, cambio, encendidaMs);   // la cuenta atrás, con lo que la VM lleva encendida
         if (!apagada)
         {
             if (apagadaDesde != DateTime.MaxValue)   // vista encendida, apagada y otra vez encendida (p. ej. el reinicio de vigilar_arranque.ps1)
@@ -1675,6 +1898,24 @@ class VisorVM : Form
         if (!vistaEncendida) return false;   // arranque en frío: el Visor abre antes que Start-VM (congelar, liberar memoria...) (Gemini)
         if (apagadaDesde == DateTime.MaxValue) apagadaDesde = DateTime.Now;
         return (DateTime.Now - apagadaDesde).TotalSeconds >= 6;
+    }
+
+    // EnabledState (0 si no se pudo leer), último cambio de estado (hora local) y tiempo encendida acumulado (Msvm_ComputerSystem, Hyper-V).
+    static bool EstadoVm(Guid id, out int estado, out DateTime cambio, out long encendidaMs)
+    {
+        estado = 0; cambio = DateTime.MinValue; encendidaMs = 0;
+        try
+        {
+            using (var b = new ManagementObjectSearcher(@"root\virtualization\v2",
+                "SELECT EnabledState, TimeOfLastStateChange, OnTimeInMilliseconds FROM Msvm_ComputerSystem WHERE Name='" + id.ToString().ToUpperInvariant() + "'"))
+                foreach (ManagementObject o in b.Get())
+                {
+                    estado = Convert.ToUInt16(o["EnabledState"]);
+                    try { cambio = ManagementDateTimeConverter.ToDateTime((string)o["TimeOfLastStateChange"]); encendidaMs = (long)Convert.ToUInt64(o["OnTimeInMilliseconds"]); } catch (Exception) { }
+                }
+        }
+        catch (Exception) { }
+        return estado != 0;
     }
 
     static Guid BuscarVm(string[] args)
@@ -1705,11 +1946,17 @@ class VisorVM : Form
     }
 
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr c);
 
     [STAThread]
     static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--autoprueba-avisos") return Avisos.Autoprueba();
+        if (args.Length == 1 && args[0] == "--autoprueba-intercambio") return Intercambio.Autoprueba() | ContinuarAqui.Autoprueba() | Impresion.Autoprueba();
+        if (args.Length == 1 && args[0] == "--autoprueba-rueda") return AutopruebaRueda();
+        if (args.Length == 1 && args[0] == "--autoprueba-cuenta") return Arranque.Autoprueba() | DosDedos.Autoprueba();
+        if (args.Length == 1 && args[0] == "--autoprueba-cabecera") return AutopruebaCabecera();
+        if (args.Length == 1 && args[0] == "--autoprueba-teclas") return TeclasVisor.Autoprueba() | GestoTrackpad.Autoprueba();
         if (args.Length == 1 && args[0] == "--autoprueba-musica") return MusicaCompartida.Autoprueba();
         if (args.Length == 1 && args[0] == "--autoprueba-bc1")
         {
@@ -1721,7 +1968,7 @@ class VisorVM : Form
         bool unico; var mutex = new Mutex(true, @"Local\SurfaceDualVisorVM.Unico", out unico);
         if (!unico) return 0;
 
-        SetProcessDPIAware();
+        try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch (Exception) { SetProcessDPIAware(); }   // Per-Monitor V2; en la pantalla de la Surface es igual que antes (píxeles físicos)
         RestaurarWindows();   // si el visor anterior se cerró de golpe con Android delante: gestos, giro, frecuencia y ahorro
         if (args.Length == 1 && args[0] == "--restaurar") return 0;   // solo eso (Bandeja al iniciar sesión; scripts tras matar el visor)
         AppDomain.CurrentDomain.UnhandledException += (s, e) => RestaurarWindows();   // excepción en un hilo: Windows no queda a 48 Hz ni sin giro
@@ -1736,9 +1983,99 @@ class VisorVM : Form
     }
 }
 
+// Doble toque con dos dedos en la pantalla táctil = captura de Android (dueño 3/12; el nudillo no se distingue: la pantalla solo da X/Y).
+// Un toque: exactamente dos dedos, el segundo como mucho 80 ms después del primero, ninguno se mueve más de 3 mm, todo en 300 ms.
+// Doble: el segundo toque empieza como mucho 350 ms después de acabar el primero y a menos de 15 mm de él. Un pellizco o desplazamiento de
+// dos dedos se mueven (no son toque), tres dedos no lo son, y un toque de un dedo entre medias rompe la pareja. En himetric (0,01 mm) y ms de Windows.
+// shortcut: umbrales sin calibrar con la mano, ajustar si da falsos positivos o cuesta hacerlo.
+sealed class DosDedos
+{
+    const long Mover = 300, Distancia = 1500;   // himetric
+    const uint Juntos = 80, Toque = 300, Entre = 350;   // ms (diferencias sin signo: valen al dar la vuelta el contador)
+    readonly System.Collections.Generic.Dictionary<int, Point> ini = new System.Collections.Generic.Dictionary<int, Point>();   // inicio de cada dedo del grupo
+    readonly System.Collections.Generic.HashSet<int> activos = new System.Collections.Generic.HashSet<int>();   // puestos ahora
+    readonly Func<int, bool> vivo;   // ¿ese puntero sigue en contacto? (un "arriba" perdido no bloquea para siempre)
+    uint t0, finAnterior; bool malo, uno; Point centroAnterior;
+    internal DosDedos(Func<int, bool> vivo) { this.vivo = vivo; }
+    static bool Lejos(Point a, Point b, long d) { long x = a.X - b.X, y = a.Y - b.Y; return x * x + y * y > d * d; }
+    // tipo: 0 = mover, 1 = poner, 2 = levantar, 3 = perdido o cancelado. true = se acaba de completar el doble toque.
+    internal bool Evento(int tipo, int id, Point mm, uint ms)
+    {
+        Point i;
+        if (tipo == 1)
+        {
+            if (activos.RemoveWhere(k => !vivo(k)) > 0) uno = false;   // se perdió su "arriba" y ya no está: ese toque a medias rompe la pareja
+            if (activos.Count == 0) { ini.Clear(); malo = false; t0 = ms; if (uno && ms - finAnterior > Entre) uno = false; }
+            if (!activos.Add(id) || ini.ContainsKey(id)) malo = true;   // el mismo dedo otra vez dentro del grupo: no es un toque
+            ini[id] = mm;
+            if (ini.Count > 2 || ini.Count == 2 && ms - t0 > Juntos) malo = true;
+            return false;
+        }
+        if (!activos.Contains(id) || !ini.TryGetValue(id, out i)) return false;   // ya levantado (arriba repetido) o de otro grupo
+        if (tipo == 3 || Lejos(mm, i, Mover)) malo = true;
+        if (tipo == 0) return false;
+        activos.Remove(id);
+        if (activos.Count > 0) return false;
+        bool bien = !malo && ini.Count == 2 && ms - t0 <= Toque;
+        if (!bien) { uno = false; return false; }
+        Point c = Point.Empty; foreach (var v in ini.Values) { c.X += v.X / 2; c.Y += v.Y / 2; }
+        if (uno && !Lejos(c, centroAnterior, Distancia)) { uno = false; return true; }
+        uno = true; centroAnterior = c; finAnterior = ms;
+        return false;
+    }
+
+    internal static int Autoprueba()
+    {
+        var puestos = new System.Collections.Generic.HashSet<int>();   // lo que "Windows" tiene en contacto en la prueba
+        Func<DosDedos> nuevo = () => { puestos.Clear(); return new DosDedos(puestos.Contains); };
+        Func<DosDedos, int, int, Point, uint, bool> ev = (d, tipo, id, pt, t) => { if (tipo == 1) puestos.Add(id); else if (tipo >= 2) puestos.Remove(id); return d.Evento(tipo, id, pt, t); };
+        Func<DosDedos, uint, int, int, uint, uint, bool> toque = (d, t, x, sep, retraso, dur) =>   // un toque de dos dedos en (x, 1000)
+        {
+            bool r = ev(d, 1, 1, new Point(x, 1000), t); r |= ev(d, 1, 2, new Point(x + sep, 1000), t + retraso);
+            r |= ev(d, 0, 1, new Point(x + 50, 1000), t + dur / 2);
+            r |= ev(d, 2, 1, new Point(x + 50, 1000), t + dur); r |= ev(d, 2, 2, new Point(x + sep, 1000), t + dur + 5); return r;
+        };
+        var a = nuevo();
+        bool ok = !toque(a, 0, 5000, 2000, 20, 120) && toque(a, 400, 5200, 2000, 30, 120);   // doble: captura
+        ok &= !toque(a, 2000, 5000, 2000, 20, 120);                                         // el siguiente empieza de cero
+        var b = nuevo(); ok &= !toque(b, 0, 5000, 2000, 20, 120) && !toque(b, 900, 5000, 2000, 20, 120);   // demasiado separados en el tiempo
+        var c = nuevo(); ok &= !toque(c, 0, 5000, 2000, 20, 120) && !toque(c, 300, 9000, 2000, 20, 120);   // en otro sitio
+        var d2 = nuevo(); ok &= !toque(d2, 0, 5000, 2000, 150, 200) && !toque(d2, 400, 5000, 2000, 20, 120);   // el segundo dedo tarde
+        var e = nuevo(); ok &= !toque(e, 0, 5000, 2000, 20, 500) && !toque(e, 650, 5000, 2000, 20, 120);   // toque largo (mantener)
+        var f = nuevo(); ev(f, 1, 1, new Point(5000, 1000), 0); ev(f, 1, 2, new Point(7000, 1000), 10);   // pellizco: se mueve
+        ev(f, 0, 1, new Point(5800, 1000), 60); ev(f, 2, 1, new Point(5800, 1000), 100); ev(f, 2, 2, new Point(7000, 1000), 100);
+        ok &= !toque(f, 300, 5000, 2000, 20, 120);
+        var g = nuevo(); ok &= !toque(g, 0, 5000, 2000, 20, 120);   // tres dedos: no
+        ev(g, 1, 1, new Point(5000, 1000), 300); ev(g, 1, 2, new Point(6000, 1000), 310); ev(g, 1, 3, new Point(7000, 1000), 320);
+        ok &= !ev(g, 2, 1, new Point(5000, 1000), 400) && !ev(g, 2, 2, new Point(6000, 1000), 400) && !ev(g, 2, 3, new Point(7000, 1000), 400);
+        var h = nuevo(); ok &= !toque(h, 0, 5000, 2000, 20, 120);   // un dedo entre medias rompe la pareja
+        ev(h, 1, 7, new Point(5000, 1000), 200); ev(h, 2, 7, new Point(5000, 1000), 260); ok &= !toque(h, 350, 5000, 2000, 20, 120);
+        var k = nuevo(); ok &= !toque(k, 0, 5000, 2000, 20, 120); ev(k, 1, 1, new Point(5000, 1000), 300); ev(k, 1, 2, new Point(7000, 1000), 310);
+        ok &= !ev(k, 3, 1, Point.Empty, 330) && !ev(k, 2, 2, new Point(7000, 1000), 340);   // trazo perdido: no cuenta
+        var m = nuevo(); m.Evento(1, 9, new Point(5000, 1000), 0);   // "arriba" perdido de un dedo que ya no está: no bloquea
+        ok &= !toque(m, 3000, 5000, 2000, 20, 120) && toque(m, 3300, 5000, 2000, 20, 120);
+        var r2 = nuevo(); ok &= !toque(r2, 0, 5000, 2000, 20, 100); r2.Evento(1, 8, new Point(5000, 1000), 150);   // dedo suelto con su "arriba" perdido entre las parejas
+        ok &= !toque(r2, 260, 5000, 2000, 20, 80);
+        var n = nuevo(); puestos.Add(9); n.Evento(1, 9, new Point(1000, 1000), 0);   // un dedo quieto puesto: dos parejas encima no son captura
+        ok &= !toque(n, 3000, 5000, 2000, 20, 120) && !toque(n, 3300, 5000, 2000, 20, 120);
+        var q = nuevo(); ok &= !toque(q, 0, 5000, 2000, 20, 120) && !ev(q, 2, 2, new Point(7000, 1000), 130)   // "arriba" repetido: nada
+            && !ev(q, 3, 1, Point.Empty, 140) && toque(q, 400, 5000, 2000, 20, 120);                              // perdido tras el arriba: no descuenta
+        var u = nuevo(); ev(u, 1, 1, new Point(5000, 1000), 0); ev(u, 1, 2, new Point(7000, 1000), 10); ev(u, 2, 2, new Point(7000, 1000), 30);
+        ev(u, 1, 2, new Point(7000, 1000), 50); ev(u, 2, 1, new Point(5000, 1000), 100); ev(u, 2, 2, new Point(7000, 1000), 100);   // dedo repuesto
+        ok &= !toque(u, 300, 5000, 2000, 20, 120);
+        var w = nuevo(); ev(w, 1, 1, new Point(5000, 1000), 0); ev(w, 1, 2, new Point(7000, 1000), 10);   // diagonal de 4,2 mm: se movió
+        ev(w, 2, 1, new Point(5300, 1300), 100); ev(w, 2, 2, new Point(7000, 1000), 100); ok &= !toque(w, 300, 5000, 2000, 20, 120);
+        var z = nuevo(); ok &= !toque(z, uint.MaxValue - 100, 5000, 2000, 20, 120) && toque(z, 250, 5000, 2000, 20, 120);   // el contador da la vuelta
+        Console.WriteLine(ok ? "dos dedos OK" : "dos dedos FALLA"); return ok ? 0 : 1;
+    }
+}
+
 // Pantalla de encendido en frío: logo propio (robot dentro de una ventana), barra de progreso al estilo de Windows 11 y
-// frases que van cambiando. La barra avanza según lo que tardó el último arranque (HKCU ArranqueMs; 36 s medidos) y se
-// queda en 95 % hasta el primer cuadro real. Solo vive durante el arranque.
+// frases que van cambiando. Solo vive hasta el primer cuadro real.
+// Cuenta atrás (dueño 3/12: decía 3 s y Android tardaba ~2 más): dos clases de espera con su propio historial (HKCU ArranqueMs_frio y
+// ArranqueMs_reanudar, los 5 últimos). Frío = Android encendiéndose: se cuenta desde que arrancó la VM (TimeOfLastStateChange de Hyper-V), no
+// desde que se abrió el Visor, que a veces abre segundos antes o después. Reanudar = la VM ya llevaba tiempo encendida (Visor reabierto con Android
+// en pausa o corriendo): desde que se abrió esta pantalla. Se espera el mayor de los 3 últimos y la cifra nunca baja de 1 s antes del primer cuadro.
 sealed class Arranque : Control
 {
     static readonly string[] frases = { Idioma.T("Iniciando Android…", "Starting Android…"), Idioma.T("Preparando el sistema…", "Preparing the system…"),
@@ -1746,7 +2083,55 @@ sealed class Arranque : Control
         Idioma.T("Cargando tus apps…", "Loading your apps…"), Idioma.T("Casi listo…", "Almost ready…") };
     readonly Stopwatch reloj = Stopwatch.StartNew(); int tics;
     readonly System.Windows.Forms.Timer animacion = new System.Windows.Forms.Timer { Interval = 100 };   // la barra avanza ~1 px cada 100 ms
-    readonly int esperadoMs = (Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "ArranqueMs", 36000) as int?) ?? 36000;
+    const string Clave = @"HKEY_CURRENT_USER\Software\SurfaceDual";
+    volatile int tipo, esperadoMs;   // tipo 0 = aún sin leer la VM (sin cifra), 1 = frío, 2 = reanudar
+    volatile Tuple<int, DateTime> vm = Tuple.Create(0, DateTime.MinValue);   // estado de la VM y desde cuándo está encendiéndose o en marcha (fijo: la primera vez que se vio así)
+
+    // Del hilo de red o del de arranque: el tipo se fija con la primera lectura; el estado se actualiza en cada una.
+    internal void Vm(int estado, DateTime cambio, long encendidaMs)
+    {
+        if (cambio == DateTime.MinValue) return;   // sin la hora del cambio no se mide (ni se ensucia el historial)
+        var antes = vm;
+        vm = Tuple.Create(estado, estado == 3 ? DateTime.MinValue : antes.Item1 != 0 && antes.Item1 != 3 ? antes.Item2 : cambio);   // si conecta sin otra lectura, la cuenta sigue
+        if (tipo != 0) return;
+        int t = Tipo(estado, (DateTime.Now - cambio).TotalSeconds, encendidaMs);
+        esperadoMs = Estimado((Microsoft.Win32.Registry.GetValue(Clave, t == 1 ? "ArranqueMs_frio" : "ArranqueMs_reanudar", null) as string) ?? "",
+            t == 1 ? (Microsoft.Win32.Registry.GetValue(Clave, "ArranqueMs", 36000) as int?) ?? 36000 : 3000);   // sin historial: el valor de antes (frío) o 3 s
+        tipo = t;
+    }
+    // Apagada o encendiéndose, o en marcha desde hace menos de 60 s con menos de 60 s encendida en total (una reanudada lleva minutos): frío.
+    internal static int Tipo(int estado, double segCambio, long encendidaMs) { return estado == 3 || estado == 10 || estado == 32770 || estado == 2 && segCambio < 60 && encendidaMs < 60000 ? 1 : 2; }
+    // El mayor de los 3 últimos ("ms,ms,..." del más nuevo al más viejo); sin ninguno válido, el de respaldo.
+    internal static int Estimado(string historial, int respaldo)
+    {
+        int m = 0, n = 0, v;
+        foreach (var x in historial.Split(',')) if (n < 3 && int.TryParse(x, out v) && v > 0 && v <= 120000) { m = Math.Max(m, v); n++; }
+        return n > 0 ? m : respaldo;
+    }
+    internal static string Anotar(string historial, int ms)
+    {
+        var l = new System.Collections.Generic.List<string> { ms.ToString() };
+        foreach (var x in historial.Split(',')) if (l.Count < 5 && x.Length > 0) l.Add(x);
+        return string.Join(",", l);
+    }
+    // Lo que lleva esperando (ms) según el tipo; -1 = la VM aún no arrancó (la cuenta no avanza).
+    long Transcurrido()
+    {
+        var v = vm;
+        if (tipo != 1) return reloj.ElapsedMilliseconds;
+        return v.Item1 != 0 && v.Item1 != 3 ? Math.Max(0, (long)(DateTime.Now - v.Item2).TotalMilliseconds) : -1;
+    }
+    // Segundos que se muestran: nunca menos de 1 mientras no haya cuadro (si tarda más de lo esperado, se queda en 1).
+    internal static int Quedan(int esperado, long transcurrido) { return Math.Max(1, (int)((esperado - Math.Max(0, transcurrido) + 999) / 1000)); }
+
+    internal static int Autoprueba()
+    {
+        bool ok = Tipo(3, 0, 0) == 1 && Tipo(10, 5, 0) == 1 && Tipo(32770, 5, 0) == 1 && Tipo(2, 4, 3000) == 1 && Tipo(2, 4, 300000) == 2 && Tipo(2, 90, 30000) == 2 && Tipo(9, 1, 0) == 2
+            && Estimado("", 3000) == 3000 && Estimado("6000,9000,5000,40000", 1) == 9000 && Estimado("x,,7000", 1) == 7000 && Estimado("999999", 5) == 5
+            && Anotar("", 6000) == "6000" && Anotar("1,2,3,4,5", 6) == "6,1,2,3,4"
+            && Quedan(6000, 0) == 6 && Quedan(6000, 1) == 6 && Quedan(6000, 5001) == 1 && Quedan(6000, 9000) == 1 && Quedan(6000, -1) == 6;
+        Console.WriteLine(ok ? "cuenta OK" : "cuenta FALLA"); return ok ? 0 : 1;
+    }
     static readonly Color acento = Color.FromArgb(0x4C, 0xC2, 0xFF), verde = Color.FromArgb(0x3D, 0xDC, 0x84);
 
     public Arranque()
@@ -1762,10 +2147,15 @@ sealed class Arranque : Control
         animacion.Start();
     }
 
-    public void Guardar()   // primer cuadro: recordar cuánto tardó para calibrar la barra la próxima vez
+    public void Guardar()   // primer cuadro: recordar cuánto tardó, en su clase, para la próxima cuenta
     {
         animacion.Stop();
-        try { Microsoft.Win32.Registry.SetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "ArranqueMs", (int)Math.Min(120000, reloj.ElapsedMilliseconds)); } catch { }
+        long ms = Transcurrido(); int t = tipo;
+        if (t == 0 || ms < 0) return;   // sin saber la clase no se ensucia ningún historial
+        string nombre = t == 1 ? "ArranqueMs_frio" : "ArranqueMs_reanudar";
+        try { Microsoft.Win32.Registry.SetValue(Clave, nombre, Anotar((Microsoft.Win32.Registry.GetValue(Clave, nombre, null) as string) ?? "", (int)Math.Min(120000, ms))); } catch { }
+        try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_tiempos.log"),
+            string.Format("{0:o} cuenta_atras tipo={1} esperado_ms={2} real_ms={3}\r\n", DateTime.Now, t == 1 ? "frio" : "reanudar", esperadoMs, ms)); } catch { }
     }
 
     protected override void Dispose(bool d) { if (d) animacion.Dispose(); base.Dispose(d); }
@@ -1799,7 +2189,8 @@ sealed class Arranque : Control
         }
 
         // Barra de progreso de Windows 11: fina, redondeada, color de acento.
-        float avance = Math.Min(0.95f, (float)reloj.ElapsedMilliseconds / Math.Max(5000, esperadoMs));
+        int esperado = esperadoMs; long ms = Transcurrido();
+        float avance = tipo == 0 ? 0 : Math.Min(0.95f, (float)Math.Max(0, ms) / Math.Max(1000, esperado));
         var pista = new RectangleF(cx - 16 * u, cy + 15 * u, 32 * u, 0.6f * u);
         using (var p = Redondeado(pista, pista.Height / 2)) using (var b = new SolidBrush(Color.FromArgb(60, 60, 60))) g.FillPath(b, p);
         if (avance > 0.01f)
@@ -1813,12 +2204,11 @@ sealed class Arranque : Control
         using (var centro = new StringFormat { Alignment = StringAlignment.Center })
         {
             g.DrawString("Surface Dual", titulo, blanco, cx, cy + 10.5f * u, centro);
-            long ms = reloj.ElapsedMilliseconds; int resta = (esperadoMs - (int)ms + 999) / 1000;   // cuenta atrás con lo que tardó el último arranque
-            bool largo = ms > esperadoMs * 1.5 + 10000;   // mucho más de lo normal: no seguir con el progreso ni con "casi listo"
-            g.DrawString(largo ? Idioma.T("Está tardando más de lo normal…", "Taking longer than usual…") : frases[Math.Min(frases.Length - 1, (int)(ms * (frases.Length - 1) / Math.Max(5000, esperadoMs)))], texto, gris, cx, cy + 17.5f * u, centro);
+            bool largo = tipo != 0 && ms > esperado * 1.5 + 10000 || reloj.ElapsedMilliseconds > 130000;   // mucho más de lo normal: no seguir con el progreso ni con "casi listo"
+            g.DrawString(largo ? Idioma.T("Está tardando más de lo normal…", "Taking longer than usual…") : frases[Math.Min(frases.Length - 1, (int)(avance / 0.95f * (frases.Length - 1)))], texto, gris, cx, cy + 17.5f * u, centro);
             g.DrawString(largo ? Idioma.T("Si no aparece, pulse el icono de Surface Dual junto al reloj, elija «Apagar Android» y vuelva a intentarlo.", "If it does not appear, click the Surface Dual icon next to the clock, choose \"Shut down Android\" and try again.")
-                : resta > 0 ? Idioma.T("Quedan unos " + resta + " s. Después, cambiar entre Windows y Android es instantáneo.", "About " + resta + " s left. After that, switching between Windows and Android is instant.")
-                : Idioma.T("Ya casi está.", "Almost there."),
+                : tipo == 0 ? Idioma.T("Después, cambiar entre Windows y Android es instantáneo.", "After that, switching between Windows and Android is instant.")
+                : Idioma.T("Quedan unos " + Quedan(esperado, ms) + " s. Después, cambiar entre Windows y Android es instantáneo.", "About " + Quedan(esperado, ms) + " s left. After that, switching between Windows and Android is instant."),
                 nota, gris, cx, Height - 6 * u, centro);
         }
     }
@@ -1964,12 +2354,33 @@ float4 PSUI(V i) : SV_Target { return imagen.Sample(filtro, i.uv); }", "PSUI", "
         try
         {
             byte[] bytes = System.Text.Encoding.ASCII.GetBytes(fuente);
+            // Bytecode ya compilado en %LOCALAPPDATA%\SurfaceDual\shaders (clave = SHA-256 de fuente, entrada y perfil): el arranque no carga ni usa el compilador.
+            string archivo = null; byte[] dxbc = null;
+            try
+            {
+                using (var h = System.Security.Cryptography.SHA256.Create())
+                    archivo = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SurfaceDual", "shaders",
+                        BitConverter.ToString(h.ComputeHash(System.Text.Encoding.ASCII.GetBytes(entrada + "|" + perfil + "|" + fuente))).Replace("-", "") + ".cso");
+                if (System.IO.File.Exists(archivo) && new System.IO.FileInfo(archivo).Length is long n && n >= 32 && n <= (1 << 20)) dxbc = System.IO.File.ReadAllBytes(archivo);
+                // cabecera DXBC y tamaño declarado = tamaño del archivo: un archivo truncado o ajeno no llega al driver
+                if (dxbc != null && (BitConverter.ToUInt32(dxbc, 0) != 0x43425844u || BitConverter.ToUInt32(dxbc, 24) != (uint)dxbc.Length)) dxbc = null;
+            }
+            catch (Exception) { dxbc = null; }
+            if (dxbc != null && dxbc.Length > 0)
+            {
+                var fijo = GCHandle.Alloc(dxbc, GCHandleType.Pinned);
+                try { if (Metodo<CrearShader>(dispositivo, indice)(dispositivo, fijo.AddrOfPinnedObject(), (UIntPtr)(uint)dxbc.Length, IntPtr.Zero, out shader) >= 0) return shader; }   // caché dañada o de otro driver: se recompila
+                finally { fijo.Free(); }
+            }
             int hr = D3DCompile(bytes, (UIntPtr)(uint)bytes.Length, "VisorVM", IntPtr.Zero, IntPtr.Zero,
                 entrada, perfil, 1 << 15, 0, out codigo, out errores);
             if (hr < 0) throw new InvalidOperationException(errores == IntPtr.Zero ? Idioma.T("D3DCompile falló.", "D3DCompile failed.") :
                 Marshal.PtrToStringAnsi(Metodo<BlobPtr>(errores, 3)(errores)));
-            Comprobar(Metodo<CrearShader>(dispositivo, indice)(dispositivo,
-                Metodo<BlobPtr>(codigo, 3)(codigo), Metodo<BlobTam>(codigo, 4)(codigo), IntPtr.Zero, out shader));
+            IntPtr bc = Metodo<BlobPtr>(codigo, 3)(codigo); int tam = (int)(uint)Metodo<BlobTam>(codigo, 4)(codigo);
+            Comprobar(Metodo<CrearShader>(dispositivo, indice)(dispositivo, bc, (UIntPtr)(uint)tam, IntPtr.Zero, out shader));
+            if (archivo != null)
+                try { var copia = new byte[tam]; Marshal.Copy(bc, copia, 0, tam); System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(archivo));
+                      System.IO.File.WriteAllBytes(archivo + ".tmp", copia); System.IO.File.Delete(archivo); System.IO.File.Move(archivo + ".tmp", archivo); } catch (Exception) { }   // sin caché solo se compila cada vez
             return shader;
         }
         finally { Soltar(ref errores); Soltar(ref codigo); }

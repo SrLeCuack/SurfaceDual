@@ -145,7 +145,7 @@ class Widgets {
                     ini.estilo(t, 14, false, Inicio.TEXTO2);
                     t.setGravity(Gravity.CENTER);
                     t.setText(Idioma.t("Widget no disponible (mantén pulsado para quitarlo)", "Widget unavailable (touch and hold to remove)"));
-                    t.setBackground(ini.fondo(Inicio.TARJETA, Inicio.BORDE, 24));
+                    t.setBackground(ini.fondo(Inicio.TARJETA, Inicio.BORDE, Fluent.CONTENEDOR));
                     marco.addView(t, Inicio.lleno());
                 }
             }
@@ -312,7 +312,7 @@ class Widgets {
         buscar.setHintTextColor(Inicio.TEXTO3);
         buscar.setSingleLine(true);
         buscar.setPadding(ini.dp(20), 0, ini.dp(20), 0);
-        buscar.setBackground(new Vidrio.Placa(buscar, ini.dp(24), 0xB326262C));
+        buscar.setBackground(new Vidrio.Placa(buscar, ini.dp(Fluent.CONTROL), 0xB326262C));
         cont.addView(buscar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ini.dp(48)));
         LinearLayout cuerpo = new LinearLayout(ini);
         LinearLayout.LayoutParams lc = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
@@ -324,7 +324,7 @@ class Widgets {
         ScrollView svl = new ScrollView(ini);
         svl.setVerticalScrollBarEnabled(false);
         svl.addView(lista);
-        svl.setBackground(new Vidrio.Placa(svl, ini.dp(24), 0xA6141418));
+        svl.setBackground(new Vidrio.Placa(svl, ini.dp(Fluent.CONTENEDOR), 0xA6141418));
         svl.setClipToOutline(true);
         cuerpo.addView(svl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 4));
         LinearLayout previas = new LinearLayout(ini);
@@ -334,7 +334,7 @@ class Widgets {
         ScrollView svp = new ScrollView(ini);
         svp.setVerticalScrollBarEnabled(false);
         svp.addView(previas);
-        svp.setBackground(new Vidrio.Placa(svp, ini.dp(24), 0x2EFFFFFF));
+        svp.setBackground(new Vidrio.Placa(svp, ini.dp(Fluent.CONTENEDOR), 0x2EFFFFFF));
         svp.setClipToOutline(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 5);
         lp.leftMargin = ini.dp(16);
@@ -374,7 +374,7 @@ class Widgets {
                 f.addView(cuenta);
                 f.setOnClickListener(v -> {
                     if (marcada[0] != null) marcada[0].setBackground(null);
-                    v.setBackground(ini.fondo(0x1FFFFFFF, 0, 16));
+                    v.setBackground(ini.fondo(0x1FFFFFFF, 0, Fluent.CONTROL));
                     marcada[0] = v;
                     llenarPrevias(previas, propio ? null : ws, pagina);
                 });

@@ -43,6 +43,7 @@ switch ($(if ($vm.State -eq 'Starting' -and $vm.Uptime.Ticks) { 'Running' } else
         # icacls falló: no hay permiso que reponer, se reintentaría a ciegas; sube el error original de Start-VM
         Get-VMHardDiskDrive -VMName $n | ForEach-Object { icacls $_.Path /grant "NT VIRTUAL MACHINE\$($vm.Id.Guid):(R,W)" | Out-Null; if ($LASTEXITCODE) { throw $e } }; Start-VM -Name $n } }
     $acl = $false
+    function EsperaTransicion { for ($i = 0; $i -lt 100 -and (Get-VM -Name $n).State -match 'ing$'; $i++) { Start-Sleep -Milliseconds 100 } }   # shortcut: 10 s como mucho, Hyper-V tarda ~1-2 s en volver a Off tras un fallo
     # 25/11 (issue #2 de BeShO-ShO, Surface Pro 11 de 16 GB, 2 días de uso): con 6 GB a Windows le quedaban ~60 MB, una llamada
     # de Meet se congeló y Google Play cayó dentro del controlador D3D12 de Qualcomm (la memoria de la GPU de Android sale de la
     # RAM de Windows); con 4 GB, sin fallos. Android usa 2,9-3,8 GB (medido 17/11). Así: 4 GB con menos de 24 GB, 8 con 32;
@@ -50,12 +51,14 @@ switch ($(if ($vm.State -eq 'Starting' -and $vm.Uptime.Ticks) { 'Running' } else
     $tope = (Get-ItemProperty 'HKCU:\Software\SurfaceDual' -ErrorAction SilentlyContinue).MemoriaVmGB -as [int]   # texto u otro tipo: como si no estuviera (Codex)
     if (-not $tope) { $tope = if ($ramGB -ge 24) { 8 } else { 4 } }
     $tam = @(8, 6, 5, 4 | Where-Object { $_ -le $tope }); if (-not $tam) { $tam = @(4) }
-    function Falta { try { (Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory).AvailableMBytes / 1024 -lt $tam[-1] + 0.5 } catch { $true } }
+    function Falta([double]$g = $tam[-1]) { try { (Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory).AvailableMBytes / 1024 -lt $g + 0.5 } catch { $true } }
     $frio = Get-Date; $arrancada = $false; $fallo = $null; $memoria = $false
     foreach ($intento in 1, 2) {
       foreach ($gb in $tam) {
-        if ($vm.MemoryStartup -ne $gb * 1GB) { Set-VM -Name $n -MemoryStartupBytes ($gb * 1GB); $vm = Get-VM -Name $n }   # solo si cambia (medido: 157 ms contra 53 ms de mirar)
-        try { Encender; $arrancada = $true; Set-ItemProperty 'HKCU:\Software\SurfaceDual' MemoriaActualGB $gb -Type DWord -ErrorAction SilentlyContinue; break } catch { $fallo = $_ }   # para el panel
+        # Tras un Start-VM fallido la VM tarda unos segundos en volver a Off y Set-VM da InvalidState (2/12, 2 de 2 tras un rearme, con
+        # Wsl reteniendo RAM): se espera a que acabe la transición y, si aun así falla, no tapa el error de Start-VM (solo se guarda el primero).
+        if ($vm.MemoryStartup -ne $gb * 1GB) { try { try { Set-VM -Name $n -MemoryStartupBytes ($gb * 1GB) } catch { EsperaTransicion; Set-VM -Name $n -MemoryStartupBytes ($gb * 1GB) }; $vm = Get-VM -Name $n } catch { if (-not $fallo) { $fallo = $_ }; $vm = Get-VM -Name $n; continue } }   # solo si cambia (medido: 157 ms contra 53 ms de mirar)
+        try { Encender; $arrancada = $true; Set-ItemProperty 'HKCU:\Software\SurfaceDual' MemoriaActualGB $gb -Type DWord -ErrorAction SilentlyContinue; break } catch { $fallo = $_; EsperaTransicion; $vm = Get-VM -Name $n }   # para el panel
       }
       $memoria = -not $arrancada -and (Falta)   # otro fallo (no de memoria): ni liberar ni culpar a la memoria (revisión Codex)
       if (-not $memoria -or $intento -eq 2) { break }
@@ -63,7 +66,7 @@ switch ($(if ($vm.State -eq 'Starting' -and $vm.Uptime.Ticks) { 'Running' } else
       if (-not ('SD.Mem' -as [type])) { Add-Type -Namespace SD -Name Mem -MemberDefinition '[DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr h);' }
       $ses = (Get-Process -Id $PID).SessionId
       foreach ($p in Get-Process | Where-Object { $_.SessionId -eq $ses -and $_.Id -ne $PID -and $_.ProcessName -notin 'VisorVM', 'dwm', 'csrss', 'winlogon' }) { try { [void][SD.Mem]::EmptyWorkingSet($p.Handle) } catch { } }
-      for ($i = 0; $i -lt 30 -and (Falta); $i++) { Start-Sleep 1 }
+      for ($i = 0; $i -lt 15 -and (Falta $tam[0]); $i++) { Start-Sleep 1 }   # hasta 15 s por el tamaño pedido (WSL suelta la RAM en segundos): así no se baja de 8 GB sin necesidad
     }
     if (-not $arrancada) {
       Get-Process VisorVM -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Process (Join-Path $h 'VisorVM.exe') '--restaurar' -Wait

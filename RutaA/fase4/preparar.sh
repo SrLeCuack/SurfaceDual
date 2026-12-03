@@ -52,9 +52,18 @@ grep -vx 'debug.sf.vsync_reactor_ignore_present_fences=true' $V/build.prop > $W/
 # Shell en la consola serie (servicio "console" del init.rc de system; en imágenes user solo arranca con ro.debuggable=1).
 # En producción no: es una shell para cualquier programa de Windows por la tubería COM (consola.ps1) y Android avisa "afecta
 # el rendimiento" (visto 19/11).
-[ "${PRODUCCION:-0}" = 1 ] || printf '\non boot\n    start console\n' >> $V/etc/init/hw/init.ranchu.rc
+# Sin PRODUCCION, el init.rc de system arranca la consola solo (on init && ro.debuggable=1) y SystemUI avisa "Se habilitó la consola
+# en serie" (medido 3/12: ro.debuggable=1, init.svc.console=running). Por omisión se para en el mismo disparador (el .rc del vendor
+# se lee después y su acción corre tras la de system); CONSOLA=1 al armar la deja para diagnóstico. F7/plan/notificaciones.md.
+if [ "${PRODUCCION:-0}" != 1 ]; then
+  if [ "${CONSOLA:-0}" = 1 ]; then printf '\non boot\n    start console\n' >> $V/etc/init/hw/init.ranchu.rc
+  else printf '\non init && property:ro.debuggable=1\n    stop console\n' >> $V/etc/init/hw/init.ranchu.rc; fi
+fi
 # En Hyper-V la consola es el PL011 (ttyAMA0); sin etiqueta queda como "device" y SELinux niega abrirla.
 echo '/dev/ttyAMA0                 u:object_r:console_device:s0' >> $V/etc/selinux/vendor_file_contexts
+# /dev/dri (vgem, sin GPU): los nodos ya son gpu_device y la carpeta quedaba en "device"; cada app que crea un contexto de Mesa daba un
+# avc al listarla. Misma etiqueta que Cuttlefish (device/google/cuttlefish, vendor/file_contexts). F7/plan/widevine_100.md (2/12).
+echo '/dev/dri                     u:object_r:gpu_device:s0' >> $V/etc/selinux/vendor_file_contexts
 # Discos de datos con su etiqueta (20/11): sin ella fsck (e2fsck) no podía abrir userdata ("Permission denied") y Android no se
 # reparaba solo; tras muchos apagados sucios /data no montó ("Structure needs cleaning") y Android no arrancaba.
 printf '/dev/block/by-name/userdata   u:object_r:userdata_block_device:s0
@@ -114,9 +123,18 @@ setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/permiss
 # Circle to Search: Quickstep (ContextualSearchInvoker) solo invoca si el dispositivo declara esta función (la de los Pixel).
 printf '<?xml version="1.0" encoding="utf-8"?>\n<permissions>\n    <feature name="com.google.android.feature.CONTEXTUAL_SEARCH" />\n</permissions>\n' > $V/etc/permissions/surfacedual_circulo.xml
 setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/permissions/surfacedual_circulo.xml
+# Modo escritorio (F7/plan/modo_escritorio_diseno.md D1): ventanas libres de AOSP. Medido 3/12: la feature no estaba (pm has-feature
+# = false) y las ventanas solo iban por el ajuste de depuración enable_freeform_support. Es el archivo estándar de AOSP (frameworks/native/data/etc).
+printf '<?xml version="1.0" encoding="utf-8"?>\n<permissions>\n    <feature name="android.software.freeform_window_management" />\n</permissions>\n' > $V/etc/permissions/android.software.freeform_window_management.xml
+setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $V/etc/permissions/android.software.freeform_window_management.xml
 # No anunciar lo que no respaldamos (18/11): KeyMint es por software (no hay almacén de claves por hardware) y no hay
 # arranque verificado (veritymode disabled, estado orange). Declarar de menos es honesto. Revertir: borrar estas 3 líneas.
 rm -f $V/etc/permissions/android.hardware.hardware_keystore_V4.xml
+# Features del emulador sin nada detrás (F7/plan/features_reales.md, 2/12): huella (HAL quitado arriba), Wi-Fi Direct y Passpoint
+# (virt_wifi solo es estación), context hub, Thread y reboot escrow (sin HAL ni radio) e identity_credential (promete hardware seguro; el HAL
+# identity-default es de software). Se quedan wifi, gps y location (red de Android, ubicación) y sensores/cámara (HAL propios).
+# Revertir (solo si una prueba demuestra que algo real necesita la feature): borrar esas 7 líneas de surfacedual_honesto.xml y este rm.
+rm -f $V/etc/permissions/android.hardware.fingerprint.prebuilt.xml $V/etc/permissions/android.hardware.wifi.direct.xml $V/etc/permissions/android.hardware.wifi.passpoint.xml $V/etc/permissions/android.hardware.identity_credential.xml
 # Vulkan (28/11, issue #8): sin VULKAN=1 no hay ICD y ro.hardware.vulkan=0, no se anuncia. Con VULKAN=1 (prueba, graficos.sh instala dozen)
 # se anuncia Vulkan 1.2 (VK_MAKE_API_VERSION(0,1,2,0)=0x402000=4202496), level 0 y compute; deqp.level sigue fuera (dozen no es conformante).
 rm -f $V/etc/permissions/android.hardware.vulkan.level.xml $V/etc/permissions/android.hardware.vulkan.version.xml $V/etc/permissions/android.hardware.vulkan.compute.xml $V/etc/permissions/android.software.vulkan.deqp.level.xml
@@ -132,6 +150,13 @@ printf '<?xml version="1.0" encoding="utf-8"?>
 <permissions>
     <unavailable-feature name="android.hardware.hardware_keystore" />
     <unavailable-feature name="android.software.verified_boot" />
+    <unavailable-feature name="android.hardware.fingerprint" />
+    <unavailable-feature name="android.hardware.wifi.direct" />
+    <unavailable-feature name="android.hardware.wifi.passpoint" />
+    <unavailable-feature name="android.hardware.context_hub" />
+    <unavailable-feature name="android.hardware.thread_network" />
+    <unavailable-feature name="android.hardware.reboot_escrow" />
+    <unavailable-feature name="android.hardware.identity_credential" />
 %s
 </permissions>
 ' "$VKF" > $V/etc/permissions/surfacedual_honesto.xml
@@ -300,7 +325,7 @@ dd if=$W/vendor_hv.erofs of=$A bs=4096 seek=$((VO / 4096)) conv=notrunc status=n
 # (RutaA/fase4/kernel_ashmem) ya no hace falta: con memfd sin memfd_class se rompían las colas FMQ del audio.
 # Offsets de super: RutaA/fase4/lp_particiones.py. Se genera una vez (caché en $W).
 SO=803209216; SMAX=142467072
-SEV=55   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
+SEV=64   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
 [ "$(cat $W/system_ext_hv.version 2>/dev/null)" = $SEV ] || rm -f $W/system_ext_hv.erofs
 if [ ! -f $W/system_ext_hv.erofs ]; then
   dd if=$A of=/tmp/se.erofs bs=1M iflag=skip_bytes,count_bytes skip=$SO count=$SMAX status=none
@@ -342,6 +367,10 @@ if [ ! -f $W/system_ext_hv.erofs ]; then
   mkdir -p /tmp/se/overlay /tmp/se/framework
   install -m 0644 "$F/overlay/SurfaceDualFramework.apk" /tmp/se/overlay/SurfaceDualFramework.apk
   setfattr -n security.selinux -v u:object_r:system_file:s0 /tmp/se/overlay /tmp/se/overlay/SurfaceDualFramework.apk
+  # Sondas de la reserva de 48 dp del modo escritorio (overlay/sondas, §14.1 del diseño): mutables y desactivadas de fábrica
+  # (OverlayConfig de AOSP: sin entrada en config.xml, una mutable arranca apagada); solo actúan con `cmd overlay enable`.
+  for o in "$F"/overlay/sondas/*.apk; do o=$(basename "$o" .apk); install -m 0644 "$F/overlay/sondas/$o.apk" /tmp/se/overlay/SurfaceDualSonda_$o.apk
+    setfattr -n security.selinux -v u:object_r:system_file:s0 /tmp/se/overlay/SurfaceDualSonda_$o.apk; done
   install -m 0644 "$S/F3/agente/agente.dex" /tmp/se/framework/surfacedual_agente.dex
   setfattr -n security.selinux -v "$(getfattr --absolute-names --only-values -n security.selinux "$(ls /tmp/se/etc/init/*.rc | head -1)")" /tmp/se/framework/surfacedual_agente.dex
   mkfs.erofs -zlz4hc,12 -b4096 -C16384 -T1230768000 -Ubb98928d-2e92-54eb-9c0c-62d81631b302 --mount-point=/system_ext $W/system_ext_hv.erofs /tmp/se >/dev/null

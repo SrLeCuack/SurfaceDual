@@ -1097,7 +1097,7 @@ class Cliente final : public BnComposerClient {
                 }
             }
             if(cliente.get()<0 || ocupado) continue;
-            Rect r; bool bc1=false; size_t bytes=0; std::vector<Rect> lista;
+            Rect r; bool bc1=false, aMedias=false; size_t bytes=0; std::vector<Rect> lista;
             bool v4=visorV4; RegistroVideo rv;
             { std::lock_guard l(mx);
                 if (!hayImagen) continue;
@@ -1139,7 +1139,7 @@ class Cliente final : public BnComposerClient {
                     ultimoDano=ahoraNs();   // hay movimiento: el afinado espera aunque esta zona no toque la pendiente
                     nitidez=unir(nitidez,r);
                 }
-                else if (afinar) { nitidez.y+=r.h; nitidez.h-=r.h; if (nitidez.h<=0) nitidez={}; }
+                else if (afinar) { nitidez.y+=r.h; nitidez.h-=r.h; if (nitidez.h<=0) nitidez={}; aMedias=nitidez.h>0 && !soloVideo; }   // shortcut: si llega movimiento a medio afinar se presenta lo subido; con bc1.hlsl el corte es de 1-2/255
                 pendiente={};
                 }
             }
@@ -1162,7 +1162,7 @@ class Cliente final : public BnComposerClient {
                 if (r.w && !cpu) { D3D12_RANGE nada={0,0}; lectura->Unmap(0,&nada); }   // en modo CPU no hay READBACK
                 perder(); continue;
             }
-            Cuadro cab; cab.id=++id; cab.ancho=w; cab.alto=h; cab.reservado[0]=1; cab.reservado[1]=1000000000/period;   // "sé v4"; Hz activos (el Visor aún los deduce de los cuadros)
+            Cuadro cab; cab.id=++id; cab.ancho=w; cab.alto=h; cab.reservado[0]=aMedias ? 3 : 1; cab.reservado[1]=1000000000/period;   // "sé v4"; Hz activos (el Visor aún los deduce de los cuadros); bit 2 = afinado a medias: el Visor lo sube sin presentarlo (si no, se ve el corte entre franjas bajar)
             cab.escala=1; cab.version=v4 ? 4 : bc1 ? 3 : 1; cab.formato=bc1 ? 71 : 1; cab.nRect=lista.size();
             std::vector<iovec> partes={{&cab,sizeof cab}};
             if (v4) partes.push_back({&rv,sizeof rv});

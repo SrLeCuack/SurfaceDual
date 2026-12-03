@@ -27,16 +27,64 @@ Es una alternativa al Subsistema de Windows para Android (WSA), que Microsoft re
 - **Sonido y micrófono, cámaras, giro de pantalla y sensores, carpetas de Windows dentro de Android y Chromecast.**
 - **Interfaz de tableta:** tarjetas flotantes para avisos y ajustes rápidos, panel lateral de apps, ventanas flotantes, pantalla
   dividida y Circle to Search.
-- **Con el teclado puesto, gestos del trackpad:** tres dedos hacia abajo muestran el escritorio de Windows y lo que suena en Android
-  sigue sonando; tres dedos a los lados cambian entre Android y Windows.
-- **Gesto táctil con el teclado quitado:** mantén tres dedos quietos en la pantalla unos 0,7 s para cambiar entre Windows y
-  Android, en los dos sentidos (idea y primera versión de BeShO-ShO). `HKCU\Software\SurfaceDual`: `GestoDedos` (3, o 0 para
-  apagarlo) y `GestoMs` (700).
+- **Gestos de trackpad y de pantalla táctil** (ver [Gestos y teclas](#gestos-y-teclas)): con Android delante todo el trackpad es
+  de Android (desplazar, Recientes, selector de apps, pellizco, ventana de apps), y mantén tres dedos quietos en la pantalla
+  unos 0,7 s para cambiar entre Windows y Android (idea y primera versión de BeShO-ShO). `HKCU\Software\SurfaceDual`:
+  `GestoDedos` (3, o 0 para apagarlo) y `GestoMs` (700).
+- **Ventana de todas las apps** al estilo del menú Inicio de Windows 11, carpetas reordenables, clic derecho = menú de la app
+  y aspecto Windows 11 (iconos Fluent de Microsoft, color de acento, animaciones de 150 ms).
+- **Modo escritorio de Android** (opcional): ventanas de apps y una barra de tareas estilo Windows 11 ([detalles](#modo-escritorio-de-android)).
+- **Streaming:** Crunchyroll, Disney+, HBO Max, Paramount+, Prime Video, YouTube y Apple TV funcionan (probado por el autor con
+  sus cuentas). Netflix no ([por qué](#por-qué-no-funciona-netflix)).
+- **Windows y Android como un solo equipo:** lo que borras desde Android en las carpetas compartidas va a la Papelera de Windows,
+  las imágenes y los archivos viajan por el portapapeles en los dos sentidos y Android puede imprimir en tus impresoras de Windows.
 - **Android ve el hardware real:** muestra el chip Qualcomm de la Surface (leído de Windows, p. ej. X1E80100) en vez del
   emulador del que se armó, así que las apps lo tratan como un aparato de verdad. Por ejemplo, la app de **Google Meet** usa
   el micrófono y el altavoz reales en las llamadas (usaba un sustituto mudo cuando creía estar en un emulador).
 - **Arranque vigilado:** si Android se cuelga al encender, se reinicia solo.
 - **Versión de producción:** Android no depurable; solo tu propio PC puede conectarse a Android, con su clave.
+
+## Gestos y teclas
+
+**Trackpad, con Android delante** (ningún gesto del trackpad te manda a Windows; con Windows delante el trackpad es de Windows):
+
+| Gesto | Qué hace |
+|---|---|
+| Dos dedos arriba/abajo | Desplaza la lista bajo el puntero, con inercia. En el inicio, arriba abre el cajón de apps; en el cajón, abajo con la lista arriba del todo lo cierra |
+| Dos dedos izquierda/derecha | En el inicio, cambia de página (y abre/cierra Discover; con Discover abierto, a la izquierda vuelve al inicio); en otras apps, desplaza hacia los lados |
+| Tres dedos arriba | Recientes (se queda abierto al levantar los dedos) |
+| Tres dedos abajo | Inicio (la app queda en Recientes) |
+| Tres dedos izquierda/derecha | Selector de apps como Windows 11: una tira con las apps abiertas avanza una app por ~1,2 cm; levanta para abrir la marcada, vuelve al punto de partida y levanta para cancelar |
+| Toque con tres dedos | Ventana de todas las apps |
+| Pellizco (juntar los dedos) | Modo edición del inicio (separar no hace nada) |
+| Cuatro o cinco dedos | Nada |
+
+**Pantalla táctil:** pellizco en el inicio = modo edición; **doble toque con dos dedos = captura de pantalla** (se apaga con
+`HKCU\Software\SurfaceDual\CapturaDosDedos` = 0); tres dedos quietos unos 0,7 s = cambiar entre Android y Windows.
+
+**Teclas, con Android delante:**
+
+| Tecla | Qué hace |
+|---|---|
+| Windows | Inicio; en el inicio, la ventana de todas las apps |
+| Windows + Tab | A Windows (Android se pausa); desde Windows, vuelve a Android en vez de la Vista de tareas (`HKCU\Software\SurfaceDual\WinTab` = 0 lo apaga) |
+| Copilot | El asistente de Android ("Preguntarle a Gemini") |
+| Impr Pant, Windows + Mayús + S | Captura de pantalla de Android (F8 con Fn no cambia) |
+
+## Modo escritorio de Android
+
+Abre los ajustes rápidos y pulsa **Modo escritorio** (después dice **Salir del modo escritorio**). Las apps se abren en ventanas
+que puedes mover, redimensionar, minimizar, maximizar y cerrar, con una barra de tareas abajo: **Inicio** (ventana de todas las
+apps), apps ancladas (clic derecho o mantener pulsada una app y elegir **Anclar a la barra de tareas** / **Desanclar de la barra
+de tareas**), apps abiertas (punto = abierta, raya larga = delante) y, a la derecha, red, batería, fecha y hora (red y batería abren
+los ajustes rápidos; la hora abre un calendario con tus avisos). Fuera del modo escritorio Android sigue siendo una tableta a
+pantalla completa. Límite conocido: una ventana maximizada llega por debajo de la barra de tareas. Para volver a Windows, usa
+Windows + Tab o los tres dedos quietos.
+
+Atajos en el modo escritorio: Windows = ventana de todas las apps; Windows + izquierda/derecha = media pantalla; Windows +
+arriba/abajo = maximizar / restaurar o minimizar; Windows + D o tres dedos abajo = mostrar escritorio; Alt + Tab = selector de
+apps; Alt + F4 = cerrar la ventana. Al poner el teclado con Android delante puedes elegir **Modo escritorio Android**; al quitarlo
+se sale de él.
 
 ## Batería (medido en una Surface Pro 11, todo el equipo)
 
@@ -104,7 +152,6 @@ Issue en GitHub (o manda un mensaje directo) con el `.zip`.
 - En Ajustes > Acerca de, el modelo aparece como `sdk_gphone64_arm64`: es la imagen oficial del emulador de Google.
 - YouTube llega como máximo a 1080p60. Netflix no funciona ([por qué](#por-qué-no-funciona-netflix)).
 - Las alarmas de Android no suenan mientras estás en Windows, porque Android está en pausa.
-- Con los gestos del trackpad, Android no se pone en pausa hasta que vuelves a él.
 - El Bluetooth está apagado dentro de Android (Windows se queda con la radio; el sonido de Android ya sale por Windows). Por
   eso tres pantallas de Ajustes se cierran solas: Dispositivos conectados, Sonido y vibración, y Ayuda y comentarios
   (lo reportó BeShO-ShO). Todas las demás pantallas de Ajustes funcionan.

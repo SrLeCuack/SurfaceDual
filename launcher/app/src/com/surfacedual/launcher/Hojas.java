@@ -82,8 +82,17 @@ final class Hojas {
             boolean nuevo = !estado[0];
             Inicio.peticionAgente(ini, "tema " + (nuevo ? "oscuro" : "claro"), r -> {
                 estado[0] = nuevo;
+                tema.setStateDescription(nuevo ? Idioma.t("Activado", "On") : Idioma.t("Desactivado", "Off"));
                 ponerInterruptor(ini, interruptor[0], nuevo);
             }, () -> Toast.makeText(ini, Idioma.t("Cambiar el tema necesita el agente del sistema", "Changing the theme needs the system agent"), Toast.LENGTH_SHORT).show());
+        });
+        tema.setFocusable(true);   // accesibilidad: interruptor para TalkBack (rol y estado)
+        tema.setStateDescription(oscuro ? Idioma.t("Activado", "On") : Idioma.t("Desactivado", "Off"));
+        tema.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View h, android.view.accessibility.AccessibilityNodeInfo n) {
+                super.onInitializeAccessibilityNodeInfo(h, n);
+                n.setClassName("android.widget.Switch"); n.setCheckable(true); n.setChecked(estado[0]);
+            }
         });
         g4.addView(tema);
         g4.addView(fila(ini, Idioma.t("Fondo de pantalla y estilo", "Wallpaper & style"), null, v -> fondo(ini)));
@@ -106,7 +115,7 @@ final class Hojas {
     static LinearLayout grupo(Inicio ini, LinearLayout c) {
         LinearLayout g = new LinearLayout(ini);
         g.setOrientation(LinearLayout.VERTICAL);
-        g.setBackground(ini.fondo(0x14FFFFFF, 0x14FFFFFF, 24));
+        g.setBackground(ini.fondo(0x14FFFFFF, 0x14FFFFFF, Fluent.CONTENEDOR));
         g.setPadding(0, ini.dp(4), 0, ini.dp(4));
         LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         l.topMargin = ini.dp(16);
@@ -132,7 +141,7 @@ final class Hojas {
         textos.addView(titulo(ini, titulo));
         if (sub != null) {
             TextView s = new TextView(ini);
-            ini.estilo(s, 13, false, Inicio.ACENTO);
+            ini.estilo(s, 13, false, Tema.acento);
             s.setText(sub);
             s.setTag("sub");
             textos.addView(s);
@@ -147,9 +156,19 @@ final class Hojas {
         boolean on = ini.prefs.getBoolean(pref, omision);
         View i = interruptor(ini, on);
         f.addView(i, new LinearLayout.LayoutParams(ini.dp(44), ini.dp(26)));
+        // Accesibilidad: la fila entera es un interruptor para TalkBack (nombre, rol y estado) y se puede activar con teclado
+        f.setFocusable(true);
+        f.setStateDescription(on ? Idioma.t("Activado", "On") : Idioma.t("Desactivado", "Off"));
+        f.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View h, android.view.accessibility.AccessibilityNodeInfo n) {
+                super.onInitializeAccessibilityNodeInfo(h, n);
+                n.setClassName("android.widget.Switch"); n.setCheckable(true); n.setChecked(ini.prefs.getBoolean(pref, omision));
+            }
+        });
         f.setOnClickListener(v -> {
             boolean nuevo = !ini.prefs.getBoolean(pref, omision);
             ini.prefs.edit().putBoolean(pref, nuevo).apply();
+            f.setStateDescription(nuevo ? Idioma.t("Activado", "On") : Idioma.t("Desactivado", "Off"));
             ponerInterruptor(ini, i, nuevo);
             if (despues != null) despues.run();
         });
@@ -182,8 +201,8 @@ final class Hojas {
         FrameLayout pista = (FrameLayout) v;
         GradientDrawable g = new GradientDrawable();
         g.setCornerRadius(ini.dp(13));
-        g.setColor(on ? Inicio.ACENTO : 0x14FFFFFF);
-        g.setStroke(ini.dp(1), on ? Inicio.ACENTO : 0x99FFFFFF);
+        g.setColor(on ? Tema.acento : 0x14FFFFFF);
+        g.setStroke(ini.dp(1), on ? Tema.acento : 0x99FFFFFF);
         pista.setBackground(g);
         View pulgar = pista.getChildAt(0);
         GradientDrawable p = new GradientDrawable();
@@ -228,7 +247,7 @@ final class Hojas {
     /** Vista previa del bloqueo (con la hora) o del inicio (con el dock), sobre la copia reducida del fondo. */
     static View previa(Inicio ini, boolean bloqueo) {
         FrameLayout f = new FrameLayout(ini);
-        f.setBackground(ini.fondo(0xFF101014, 0x26FFFFFF, 20));
+        f.setBackground(ini.fondo(0xFF101014, 0x26FFFFFF, Fluent.CONTENEDOR));
         f.setClipToOutline(true);
         ImageView img = new ImageView(ini);
         img.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -247,7 +266,7 @@ final class Hojas {
             LinearLayout dock = new LinearLayout(ini);
             dock.setGravity(Gravity.CENTER);
             dock.setPadding(ini.dp(8), ini.dp(4), ini.dp(8), ini.dp(4));
-            dock.setBackground(ini.fondo(0x661A1A1E, 0, 10));
+            dock.setBackground(ini.fondo(0x661A1A1E, 0, Fluent.CONTROL));
             for (String pkg : ini.dock()) {
                 Inicio.App a = ini.buscar(pkg);
                 if (a == null) continue;
@@ -341,7 +360,7 @@ final class Hojas {
             for (File f : imagenes.subList(0, Math.min(40, imagenes.size()))) {
                 ImageView i = new ImageView(ini);
                 i.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                i.setBackground(ini.fondo(0xFF1A1A1E, 0, 14));
+                i.setBackground(ini.fondo(0xFF1A1A1E, 0, Fluent.CONTROL));
                 i.setClipToOutline(true);
                 i.setForeground(ini.seleccionable());
                 GridLayout.LayoutParams l = new GridLayout.LayoutParams();
@@ -365,7 +384,7 @@ final class Hojas {
     }
 
     static void marcarPastilla(Inicio ini, TextView p, boolean on) {
-        p.setBackground(ini.fondo(on ? Inicio.ACENTO : 0x14FFFFFF, on ? Inicio.ACENTO : 0x33FFFFFF, 20));
+        p.setBackground(ini.fondo(on ? Tema.acento : 0x14FFFFFF, on ? Tema.acento : 0x33FFFFFF, Fluent.CONTROL));
         p.setTextColor(on ? 0xFF003049 : Color.WHITE);
     }
 

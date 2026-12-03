@@ -47,7 +47,10 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -70,7 +73,7 @@ import java.util.Map;
  */
 class Paneles {
     static final String TAG = "paneles";
-    static final int ACENTO = Inicio.ACENTO, TEXTO2 = Inicio.TEXTO2, TEXTO3 = 0x8AFFFFFF, SUPERFICIE = 0x12FFFFFF,
+    static final int TEXTO2 = Inicio.TEXTO2, TEXTO3 = 0x8AFFFFFF, SUPERFICIE = 0x12FFFFFF,
             BORDE = 0x1FFFFFFF, APAGADO = 0x1FFFFFFF;
     static Paneles yo;
     static String ultimasTareas = "";                        // "tarea:paquete,..." (la última respuesta del agente)
@@ -79,6 +82,7 @@ class Paneles {
     static final java.util.concurrent.ExecutorService decodificador = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     static Paneles de(Context c) {
+        Tema.cargar(c.getApplicationContext());
         if (yo == null) yo = new Paneles(c.getApplicationContext());
         return yo;
     }
@@ -86,7 +90,7 @@ class Paneles {
     final Context ctx;
     final WindowManager wm;
     final Handler principal = new Handler(Looper.getMainLooper());
-    final PathInterpolator entrada = new PathInterpolator(0.1f, 0.9f, 0.2f, 1f), salida = new PathInterpolator(0.7f, 0f, 1f, 0.5f);
+    final PathInterpolator entrada = Fluent.ENTRADA, salida = Fluent.SALIDA;
     FrameLayout raiz;
     View saliendo;           // la ventana que se está cerrando (se quita ya si se abre otra)
     String abierto;
@@ -111,7 +115,8 @@ class Paneles {
 
     /** Deja hechas las tres ventanas sin mostrarlas (llamado desde el inicio, ya dibujado). */
     void precalentar() {
-        for (String c : new String[] { "qs", "noti", "recientes" }) if (Settings.canDrawOverlays(ctx)) hecho(c);
+        for (String c : new String[] { "qs", "noti", "recientes", "selector" }) if (Settings.canDrawOverlays(ctx)) hecho(c);
+        if (Barra.activa && Settings.canDrawOverlays(ctx)) hecho("calendario");   // solo existe con la barra (modo escritorio)
     }
 
     /** Al girar o cambiar el dock: se rehacen la próxima vez. */
@@ -164,7 +169,7 @@ class Paneles {
             alternar(cual);
             if (!cual.equals(abierto) || tarjeta == null) return;
             siguiendo = true;
-            tarjeta.animate().cancel();
+            tarjeta.animate().cancel(); Fluent.parar(tarjeta);
             tarjeta.setAlpha(1f); tarjeta.setScaleX(1f); tarjeta.setScaleY(1f);
             // refrescar() pudo cambiar su alto: tras medirla se recoloca aunque el dedo esté quieto
             View tj = tarjeta;
@@ -184,10 +189,9 @@ class Paneles {
         if (!suelta) { t.setTranslationY(y); return; }
         siguiendo = false;
         if (vel > 800 || vel > -300 && y > oculto * 2 / 3) {
-            long ms = (long) Math.max(120, Math.min(260, -y * 1000 / Math.max(1200, vel)));
-            t.animate().translationY(0f).setDuration(ms).setInterpolator(entrada);
+            Fluent.muelle(t, View.TRANSLATION_Y, 0f, Math.max(0, vel), 1f, Fluent.OMEGA_DEDO, null);   // sigue con la velocidad del dedo y se asienta (interrumpible)
         } else {
-            t.animate().cancel(); t.setTranslationY(y);
+            t.animate().cancel(); Fluent.parar(t); t.setTranslationY(y);
             salidaY = oculto;   // cerrar() la sube del todo mientras se funde
             cerrar();
         }
@@ -203,7 +207,7 @@ class Paneles {
             { Inicio.panelPedido = "cajon"; ctx.startActivity(new Intent(ctx, Inicio.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
             return;
         }
-        if (cual.equals("recientes") && Inicio.instancia == null) {
+        if ((cual.equals("recientes") || cual.equals("apps")) && Inicio.instancia == null) {
             // shortcut: sin el inicio vivo no hay lista de apps ni dock; se abre el inicio y él pide el panel (Inicio.panelDe).
             // Si se nota, cargar aquí las apps.
             { Inicio.panelPedido = cual; ctx.startActivity(new Intent(ctx, Inicio.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
@@ -257,7 +261,10 @@ class Paneles {
         };
         r.setFocusableInTouchMode(true);
         if (cual.equals("qs")) armarQs();
-        else if (cual.equals("noti")) armarNoti();
+        else if (cual.equals("noti")) armarNoti(Gravity.TOP | Gravity.START, .62f);
+        else if (cual.equals("calendario")) armarCalendario();
+        else if (cual.equals("apps")) armarApps();
+        else if (cual.equals("selector")) armarSelector();
         else armarRecientes();
         // Pantalla completa también para ajustes y avisos: el toque de fuera cierra y no llega a la app de debajo (como la
         // cortina de Android).
@@ -271,11 +278,12 @@ class Paneles {
         p.setTitle("SurfaceDual " + cual);
         h.raiz = r; h.tarjeta = tarjeta; h.salidaY = salidaY; h.listaNoti = listaNoti; h.rejillaTareas = rejillaTareas;
         armando = null; raiz = null; tarjeta = null; listaNoti = null; rejillaTareas = null;
-        // Nace oculta (ver mostrar): con su superficie hecha y un primer dibujo, sin verse ni recibir toques.
+        // Nace oculta (ver mostrar): con superficie y alfa 0 (por omisión) o, con panel_vivo=0, INVISIBLE sin superficie.
         if (VIVO) { p.alpha = 0f; p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE; }
         else r.setVisibility(View.INVISIBLE);
         try { wm.addView(r, p); } catch (RuntimeException e) { Log.w(TAG, "sin ventana", e); return null; }
         hechos.put(cual, h);
+        if (Barra.yo != null) Barra.yo.alFrente();   // la barra sigue encima de los paneles (su velo no la tapa, como en Windows)
         return h;
     }
 
@@ -286,11 +294,12 @@ class Paneles {
         saliendo = r;
         islaRepasa();
         r.animate().cancel();
-        r.animate().alpha(0f).setDuration(140).setInterpolator(salida).withEndAction(() -> {
+        r.animate().alpha(0f).setDuration(Fluent.RAPIDO).setInterpolator(salida).withEndAction(() -> {
             ocultar(r);
             if (saliendo == r) saliendo = null;
         });
-        if (tarjeta != null) tarjeta.animate().translationY(salidaY).scaleX(.97f).scaleY(.97f).setDuration(140).setInterpolator(salida);
+        if (tarjeta != null) Fluent.parar(tarjeta);
+        if (tarjeta != null) tarjeta.animate().translationY(salidaY).scaleX(.97f).scaleY(.97f).setDuration(Fluent.RAPIDO).setInterpolator(salida);
         tarjeta = null;
     }
 
@@ -307,7 +316,9 @@ class Paneles {
      * Muestra u oculta la ventana de un panel SIN soltar su superficie: oculta = alfa de ventana 0 (SurfaceFlinger no la
      * compone), sin toques ni foco. Con View.INVISIBLE Android destruía la superficie y el primer cuadro de cada apertura
      * reservaba búferes de 22 MB (medido 17/11: el único cuadro tardío de cada animación, 8 de 11 aperturas).
-     * setprop debug.sd.launcher.panel_vivo 0 (y reiniciar el launcher) = como antes (A/B).
+     * Encendido por omisión (decisión del dueño 03/12: fluidez). Ojo: con alfa 0 la ventana sigue contando como superposición
+     * visible y Android muestra "Surface Dual se muestra sobre otras apps"; con INVISIBLE no (F7/plan/notificaciones.md).
+     * setprop debug.sd.launcher.panel_vivo 0 (y reiniciar el launcher) = INVISIBLE, sin aviso pero con tirones (A/B).
      */
     void mostrar(View r, boolean si) {
         if (!VIVO) { r.setVisibility(si ? View.VISIBLE : View.INVISIBLE); return; }
@@ -325,10 +336,12 @@ class Paneles {
     }
 
     /** Entrada Fluent: sube (o baja) y aparece con desaceleración, en una capa de GPU mientras dura. */
-    void entrar(View v, float desdeY, float escala, long retraso) {
-        if (armando != null) armando.alAbrir.add(() -> entrar(v, desdeY, escala, retraso));   // se repite en cada apertura
+    void entrar(View v, float desdeY, float escala, long retraso) { entrar(v, desdeY, escala, retraso, Fluent.NORMAL); }
+
+    void entrar(View v, float desdeY, float escala, long retraso, long ms) {
+        if (armando != null) armando.alAbrir.add(() -> entrar(v, desdeY, escala, retraso, ms));   // se repite en cada apertura
         v.setAlpha(0f); v.setTranslationY(desdeY); v.setScaleX(escala); v.setScaleY(escala);
-        v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(retraso).setDuration(200).setInterpolator(entrada).withLayer();
+        v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(retraso).setDuration(ms).setInterpolator(entrada).withLayer();
     }
 
     /**
@@ -339,7 +352,7 @@ class Paneles {
         View v = new View(ctx);
         v.setBackgroundColor(0x33000000);
         raiz.addView(v, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        Runnable fundir = () -> { v.setAlpha(0f); v.animate().alpha(1f).setDuration(167).setInterpolator(entrada); };
+        Runnable fundir = () -> { v.setAlpha(0f); v.animate().alpha(1f).setDuration(Fluent.RAPIDO).setInterpolator(entrada); };
         fundir.run();
         if (armando != null) armando.alAbrir.add(fundir);
     }
@@ -349,26 +362,177 @@ class Paneles {
         LinearLayout t = new LinearLayout(ctx);
         t.setOrientation(LinearLayout.VERTICAL);
         t.setPadding(dp(18), dp(16), dp(18), dp(18));
-        t.setBackground(new Vidrio.Placa(t, dp(24), 0xB31C1C21));   // el fondo difuminado detrás (foto N)
+        t.setBackground(new Vidrio.Placa(t, dp(Fluent.CONTENEDOR), 0xB31C1C21));   // el fondo difuminado detrás (foto N)
         t.setElevation(dp(24));
         t.setClickable(true);   // los toques dentro no llegan a la raíz (que cierra)
         FrameLayout.LayoutParams l = new FrameLayout.LayoutParams(ancho, ViewGroup.LayoutParams.WRAP_CONTENT, gravedad);
-        l.topMargin = barraEstado() + dp(8);
+        boolean abajo = (gravedad & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM;   // modo escritorio: sobre la barra, como Windows 11
+        l.topMargin = barraEstado() + dp(8);   // abajo también: una tarjeta muy alta no se mete bajo la barra de estado
+        if (abajo) l.bottomMargin = dp(Barra.ALTO + 12);
         l.leftMargin = l.rightMargin = dp(16);
         raiz.addView(t, l);
         t.setPivotX((gravedad & Gravity.END) == Gravity.END ? ancho : 0);
-        t.setPivotY(0);
-        entrar(t, -dp(16), .96f, 0);
+        if (!abajo) t.setPivotY(0);
+        entrar(t, abajo ? dp(16) : -dp(16), .96f, 0);
         tarjeta = t;
-        salidaY = -dp(10);
+        salidaY = abajo ? dp(10) : -dp(10);
         return t;
+    }
+
+    // ---------- ventana de apps (como el menú Inicio de Windows 11) ----------
+
+    final List<Inicio.App> todasApps = new ArrayList<>(), vistaApps = new ArrayList<>();
+
+    /**
+     * Ventanita flotante con todas las apps, encima de lo que haya (F7/plan/ventana_apps.md). La pide el visor (tres dedos,
+     * tecla Windows en el inicio) con la orden VENTANA_APPS. Orden: el del cajón, con cada carpeta abierta en su sitio (la
+     * lista es la del inicio: no se carga otra). Buscador arriba; flechas, Intro y escribir para buscar; Esc, tocar fuera o la
+     * misma orden la cierran.
+     */
+    void armarApps() {
+        int[] p = pantalla();
+        int ancho = Math.min(dp(640), p[0] - dp(32)), alto = Math.max(dp(240), Math.min(dp(640), p[1] - barraEstado() - dp(160)));
+        LinearLayout t = new LinearLayout(ctx);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setPadding(dp(24), dp(24), dp(16), dp(12));
+        t.setBackground(new Vidrio.Placa(t, dp(Fluent.CONTENEDOR), 0xB31C1C21));
+        t.setElevation(dp(24));
+        t.setClickable(true);   // los toques dentro no llegan a la raíz (que cierra)
+        FrameLayout.LayoutParams l = new FrameLayout.LayoutParams(ancho, alto, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        int base = Barra.activa ? dp(Barra.ALTO + 12) : dp(136);   // sobre el dock o, en modo escritorio, sobre la barra (como Inicio de Windows)
+        l.bottomMargin = base;
+        raiz.addView(t, l);
+        raiz.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);   // alternar() pide el foco: se lo queda el buscador
+        raiz.setOnApplyWindowInsetsListener((v, in) -> {   // teclado en pantalla: la tarjeta sube y encoge para no quedar debajo
+            int ime = in.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+            l.bottomMargin = Math.max(base, ime + dp(12));
+            l.height = Math.min(alto, v.getHeight() > 0 ? Math.max(dp(160), v.getHeight() - l.bottomMargin - barraEstado() - dp(16)) : alto);
+            t.setLayoutParams(l);
+            return in;
+        });
+
+        LinearLayout barra = fila();
+        barra.setPadding(dp(12), 0, dp(8), 0);
+        barra.setBackground(fondo(0x0FFFFFFF, BORDE, Fluent.CONTROL));
+        ImageView lupa = new ImageView(ctx);
+        lupa.setImageDrawable(icono("ic_search", TEXTO2));
+        barra.addView(lupa, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        EditText b = new EditText(ctx);
+        b.setHint(Idioma.t("Buscar apps", "Search apps"));
+        estilo(b, 14, false, Color.WHITE);
+        b.setHintTextColor(TEXTO3);
+        b.setSingleLine(true);
+        b.setBackground(null);
+        b.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        b.setPadding(dp(10), 0, dp(8), 0);
+        barra.addView(b, margen(0, 0, 0, 0, 1, 0, ViewGroup.LayoutParams.MATCH_PARENT));
+        t.addView(barra, margen(0, 0, dp(8), 0, 0, ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+        t.addView(texto(Idioma.t("Todas las apps", "All apps"), 14, true, Color.WHITE), margen(dp(4), dp(18), 0, dp(8)));
+
+        GridView g = new GridView(ctx);
+        g.setNumColumns(GridView.AUTO_FIT);
+        g.setColumnWidth(dp(96));
+        g.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        g.setVerticalSpacing(dp(4));
+        g.setSelector(fondo(0x1FFFFFFF, 0, Fluent.CONTROL));   // la celda elegida con flechas (y la pulsada)
+        g.setDrawSelectorOnTop(false);
+        g.setVerticalScrollBarEnabled(false);
+        g.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        BaseAdapter ad = new BaseAdapter() {
+            @Override public int getCount() { return vistaApps.size(); }
+            @Override public Object getItem(int i) { return vistaApps.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View reciclada, ViewGroup padre) {
+                LinearLayout c = (LinearLayout) reciclada;
+                if (c == null) {
+                    c = new LinearLayout(ctx);
+                    c.setOrientation(LinearLayout.VERTICAL);
+                    c.setGravity(Gravity.CENTER_HORIZONTAL);
+                    c.setPadding(dp(4), dp(10), dp(4), dp(8));
+                    GradientDrawable sobre = fondo(0x14FFFFFF, 0, Fluent.CONTROL);   // ratón encima (las celdas de una GridView no se marcan solas)
+                    sobre.setAlpha(0);
+                    c.setBackground(sobre);
+                    c.setOnHoverListener((v, e) -> { sobre.setAlpha(e.getAction() == MotionEvent.ACTION_HOVER_EXIT ? 0 : 255); return false; });
+                    c.addView(new ImageView(ctx), new LinearLayout.LayoutParams(dp(40), dp(40)));
+                    c.setOnTouchListener((v, e) -> {   // clic derecho = el menú de la app del inicio, junto al cursor
+                        if (e.getActionMasked() != MotionEvent.ACTION_DOWN || (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) == 0 || Inicio.instancia == null) return false;
+                        Inicio.instancia.menuDesde(v, (Inicio.App) v.getTag(), e, true);
+                        return true;
+                    });
+                    TextView n = texto("", 12, false, Color.WHITE);
+                    n.setGravity(Gravity.CENTER);
+                    n.setMaxLines(1);
+                    n.setEllipsize(TextUtils.TruncateAt.END);
+                    c.addView(n, margen(0, dp(6), 0, 0, 0, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+                Inicio.App a = vistaApps.get(i);
+                c.getBackground().setAlpha(0);   // reciclada: sin el hover de la app que mostraba antes
+                Drawable.ConstantState cs = a.icono.getConstantState();   // copia: un Drawable compartido con el inicio no puede tener dos tamaños
+                ((ImageView) c.getChildAt(0)).setImageDrawable(cs != null ? cs.newDrawable() : a.icono);
+                ((TextView) c.getChildAt(1)).setText(a.nombre);
+                c.setContentDescription(a.nombre);
+                c.setTag(a);
+                return c;
+            }
+        };
+        g.setAdapter(ad);
+        t.addView(g, margen(0, 0, 0, 0, 1, ViewGroup.LayoutParams.MATCH_PARENT, 0));
+
+        Runnable primera = () -> { if (!vistaApps.isEmpty()) abrirApp(vistaApps.get(0)); };
+        g.setOnItemClickListener((pa, v, i, id) -> abrirApp(vistaApps.get(i)));
+        g.setOnItemLongClickListener((pa, v, i, id) -> { if (Inicio.instancia == null) return false; Inicio.instancia.menuDesde(v, vistaApps.get(i), null, true); return true; });
+        b.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int c, int d) { }
+            @Override public void onTextChanged(CharSequence s, int a, int c, int d) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                String q = Inicio.normalizar(s.toString().trim());
+                vistaApps.clear();
+                for (Inicio.App a : todasApps) if (q.isEmpty() || Inicio.normalizar(a.nombre).contains(q)) vistaApps.add(a);
+                ad.notifyDataSetChanged();
+                g.setSelection(0);
+            }
+        });
+        b.setOnEditorActionListener((v, accion, e) -> {   // Intro abre la primera, como Inicio de Windows (una vez: llega al bajar la tecla)
+            if (e == null || e.getAction() == KeyEvent.ACTION_DOWN) primera.run();
+            return true;
+        });
+        b.setOnKeyListener((v, k, e) -> {   // flecha abajo: a la rejilla
+            if (k != KeyEvent.KEYCODE_DPAD_DOWN || vistaApps.isEmpty()) return false;
+            if (e.getAction() == KeyEvent.ACTION_DOWN) { g.requestFocus(); g.setSelection(0); }
+            return true;
+        });
+        g.setOnKeyListener((v, k, e) -> {
+            if (e.isPrintingKey() && !e.isCtrlPressed()) { b.requestFocus(); b.setSelection(b.length()); return b.dispatchKeyEvent(e); }   // escribir = buscar
+            if (k != KeyEvent.KEYCODE_ENTER && k != KeyEvent.KEYCODE_NUMPAD_ENTER && k != KeyEvent.KEYCODE_DPAD_CENTER) return false;
+            int i = g.getSelectedItemPosition();
+            if (e.getAction() == KeyEvent.ACTION_UP && i >= 0 && i < vistaApps.size()) abrirApp(vistaApps.get(i));
+            return true;
+        });
+        armando.refrescar = () -> {   // cada apertura: la lista de ahora, sin búsqueda, arriba del todo
+            todasApps.clear();
+            Inicio ini = Inicio.instancia;
+            if (ini != null) todasApps.addAll(Orden.aplanar(ini.itemsCajon, ini.visibles));
+            if (b.length() > 0) b.setText(""); else { vistaApps.clear(); vistaApps.addAll(todasApps); ad.notifyDataSetChanged(); }
+            g.setSelection(0);
+        };
+        entrar(t, dp(24), 1f, 0, Fluent.RAPIDO);
+        tarjeta = t;
+        salidaY = dp(24);
+    }
+
+    void abrirApp(Inicio.App a) {
+        Inicio ini = Inicio.instancia;
+        if (ini != null) ini.abrir(a);
+        else try { ctx.startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(a.comp).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (ActivityNotFoundException | SecurityException e) { Toast.makeText(ctx, Idioma.t("No se pudo abrir ", "Couldn't open ") + a.nombre, Toast.LENGTH_SHORT).show(); }
+        cerrar();
     }
 
     // ---------- ajustes rápidos ----------
 
     void armarQs() {
         velo();
-        LinearLayout t = tarjeta(dp(400), Gravity.TOP | Gravity.END);
+        LinearLayout t = tarjeta(dp(400), (Barra.activa ? Gravity.BOTTOM : Gravity.TOP) | Gravity.END);   // en escritorio, abajo a la derecha (red/batería de la barra)
 
         LinearLayout cab = fila();
         TextClock hora = new TextClock(ctx);
@@ -419,7 +583,7 @@ class Paneles {
         t.addView(anchos2, lleno(dp(10)));
 
         LinearLayout cuadros = fila();
-        cuadros.setBackground(fondo(SUPERFICIE, 0, 20));
+        cuadros.setBackground(fondo(SUPERFICIE, 0, Fluent.CONTENEDOR));
         cuadros.setPadding(dp(6), dp(12), dp(6), dp(10));
         Interruptor girar = new Interruptor(Idioma.t("Girar", "Auto-rotate"), "ic_qs_auto_rotate", false, false, (on, mal) -> {
             try { Settings.System.putInt(ctx.getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, on ? 1 : 0); }
@@ -438,10 +602,11 @@ class Paneles {
         cuadros.addView(dnd.vista, peso());
         t.addView(cuadros, lleno(dp(10)));
         t.addView(botonWindows(), margen(0, dp(10), 0, 0, 0, ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
+        t.addView(botonEscritorio(), lleno(dp(10)));
 
         LinearLayout barras = new LinearLayout(ctx);
         barras.setOrientation(LinearLayout.VERTICAL);
-        barras.setBackground(fondo(SUPERFICIE, 0, 20));
+        barras.setBackground(fondo(SUPERFICIE, 0, Fluent.CONTENEDOR));
         barras.setPadding(dp(14), dp(6), dp(14), dp(6));
         // Brillo y volumen: los de Windows. El agente los oye cambiar en Android y los manda al visor.
         int[] ultimo = {-1, -1};
@@ -508,8 +673,8 @@ class Paneles {
     View botonWindows() {
         LinearLayout b = fila();
         b.setGravity(Gravity.CENTER);
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF7AD7FF, ACENTO, 0xFF3A9BE0});
-        g.setCornerRadius(dp(20));
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF7AD7FF, Tema.acento, 0xFF3A9BE0});
+        g.setCornerRadius(dp(Fluent.CONTROL));
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33003049), g, null));
         b.setElevation(dp(4));
         ImageView logo = new ImageView(ctx);
@@ -570,7 +735,7 @@ class Paneles {
             if (ancho) {
                 vista.setGravity(Gravity.CENTER_VERTICAL);
                 vista.setPadding(dp(10), dp(10), dp(12), dp(10));
-                vista.setBackground(presionable(fondo(SUPERFICIE, 0, 20)));
+                vista.setBackground(presionable(fondo(SUPERFICIE, 0, Fluent.CONTROL)));
                 forma.setShape(GradientDrawable.OVAL);
                 vista.addView(caja, new LinearLayout.LayoutParams(dp(42), dp(42)));
                 LinearLayout textos = new LinearLayout(ctx);
@@ -582,25 +747,34 @@ class Paneles {
             } else {
                 vista.setOrientation(LinearLayout.VERTICAL);
                 vista.setGravity(Gravity.CENTER_HORIZONTAL);
-                forma.setCornerRadius(dp(16));
+                forma.setCornerRadius(dp(Fluent.CONTROL));
                 vista.addView(caja, new LinearLayout.LayoutParams(dp(64), dp(52)));
                 TextView n = texto(nombre, 12, false, TEXTO2);
                 n.setGravity(Gravity.CENTER);
                 n.setPadding(dp(2), dp(6), dp(2), 0);
                 vista.addView(n);
-                caja.setForeground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), null, fondo(Color.WHITE, 0, 16)));
+                caja.setForeground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), null, fondo(Color.WHITE, 0, Fluent.CONTROL)));
             }
             vista.setOnClickListener(v -> {
                 boolean ahora = !on;
                 poner(ahora);
                 cambio.hacer(ahora, () -> poner(!ahora));   // falló: vuelve como estaba
             });
+            vista.setFocusable(true);   // accesibilidad: interruptor para TalkBack (rol y estado) y activable con teclado
+            vista.setContentDescription(nombre);
+            vista.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View h, android.view.accessibility.AccessibilityNodeInfo n) {
+                    super.onInitializeAccessibilityNodeInfo(h, n);
+                    n.setClassName("android.widget.Switch"); n.setCheckable(true); n.setChecked(on);
+                }
+            });
             poner(inicial);
         }
 
         void poner(boolean v) {
             on = v;
-            forma.setColor(on ? ACENTO : APAGADO);
+            vista.setStateDescription(on ? Idioma.t("Activado", "On") : Idioma.t("Desactivado", "Off"));
+            forma.setColor(on ? Tema.acento : APAGADO);
             ic.setColorFilter(on ? 0xFF003049 : Color.WHITE);   // glifo oscuro sobre el acento, como Windows 11
             if (estado != null) estado.setText(on ? (red != null ? red : conectado ? Idioma.t("Conectado", "Connected") : Idioma.t("Activado", "On")) : Idioma.t("Desactivado", "Off"));
         }
@@ -682,14 +856,14 @@ class Paneles {
             boolean con = r[3].charAt(0) == 'c', guardada = r[3].charAt(0) != 'n', segura = r[3].charAt(1) == 's';
             LinearLayout f = fila();
             f.setPadding(dp(12), dp(10), dp(12), dp(10));
-            f.setBackground(presionable(fondo(0, 0, 16)));
+            f.setBackground(presionable(fondo(0, 0, Fluent.CONTROL)));
             ImageView ic = new ImageView(ctx);
-            ic.setImageDrawable(icono("ic_wifi_signal_" + Math.min(4, Integer.parseInt(r[2]) / 20), con ? ACENTO : Color.WHITE));
+            ic.setImageDrawable(icono("ic_wifi_signal_" + Math.min(4, Integer.parseInt(r[2]) / 20), con ? Tema.acento : Color.WHITE));
             f.addView(ic, new LinearLayout.LayoutParams(dp(26), dp(26)));
             LinearLayout textos = new LinearLayout(ctx);
             textos.setOrientation(LinearLayout.VERTICAL);
             textos.addView(texto(r[0], 15, true, Color.WHITE));
-            TextView sub = texto(con ? Idioma.t("Conectada", "Connected") : guardada ? Idioma.t("Guardada: toca para conectar", "Saved: tap to connect") : segura ? Idioma.t("Con contraseña: se elige en Windows", "Secured: choose it in Windows") : Idioma.t("Abierta: se elige en Windows", "Open: choose it in Windows"), 12, false, con ? ACENTO : TEXTO2);
+            TextView sub = texto(con ? Idioma.t("Conectada", "Connected") : guardada ? Idioma.t("Guardada: toca para conectar", "Saved: tap to connect") : segura ? Idioma.t("Con contraseña: se elige en Windows", "Secured: choose it in Windows") : Idioma.t("Abierta: se elige en Windows", "Open: choose it in Windows"), 12, false, con ? Tema.acento : TEXTO2);
             textos.addView(sub);
             f.addView(textos, margen(dp(14), 0, 0, 0, 1));
             f.setOnClickListener(v -> {
@@ -706,7 +880,7 @@ class Paneles {
 
     View filaMedia(MediaController mc) {
         LinearLayout f = fila();
-        f.setBackground(fondo(SUPERFICIE, 0, 20));
+        f.setBackground(fondo(SUPERFICIE, 0, Fluent.CONTENEDOR));
         f.setPadding(dp(10), dp(10), dp(8), dp(10));
         MediaMetadata md = mc.getMetadata();
         Bitmap arte = md == null ? null : md.getBitmap(MediaMetadata.METADATA_KEY_ART);
@@ -745,14 +919,14 @@ class Paneles {
 
     // ---------- notificaciones ----------
 
-    void armarNoti() {
+    void armarNoti(int gravedad, float alto) {
         velo();
-        LinearLayout t = tarjeta(dp(380), Gravity.TOP | Gravity.START);
+        LinearLayout t = tarjeta(dp(380), gravedad);
         t.addView(texto(Idioma.t("Notificaciones", "Notifications"), 18, true, Color.WHITE), margen(dp(4), 0, 0, dp(12)));
         listaNoti = new LinearLayout(ctx);
         listaNoti.setOrientation(LinearLayout.VERTICAL);
         listaNoti.setLayoutTransition(new LayoutTransition());   // al quitar uno, los demás suben suaves
-        int maxAlto = (int) (pantalla()[1] * .62f);
+        int maxAlto = (int) (pantalla()[1] * alto);
         ScrollView sv = new ScrollView(ctx) {
             @Override protected void onMeasure(int w, int h) { super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(maxAlto, View.MeasureSpec.AT_MOST)); }
         };
@@ -761,7 +935,7 @@ class Paneles {
         sv.addView(listaNoti);
         t.addView(sv);
         LinearLayout pie = fila();
-        TextView ajustes = texto(Idioma.t("Ajustes de notificaciones", "Notification settings"), 14, true, ACENTO);
+        TextView ajustes = texto(Idioma.t("Ajustes de notificaciones", "Notification settings"), 14, true, Tema.acento);
         ajustes.setPadding(dp(4), dp(10), dp(8), dp(10));
         ajustes.setOnClickListener(v -> abrirAjustes("android.settings.NOTIFICATION_SETTINGS"));
         pie.addView(ajustes, peso());
@@ -770,6 +944,34 @@ class Paneles {
         pie.addView(borrar);
         t.addView(pie, lleno(dp(8)));
         armando.refrescar = this::llenarNoti;
+    }
+
+    /** Hora y fecha de la barra (modo escritorio): calendario arriba y los avisos de siempre debajo, abajo a la derecha (Windows 11). */
+    void armarCalendario() {
+        armarNoti(Gravity.BOTTOM | Gravity.END, .30f);
+        LinearLayout t = (LinearLayout) tarjeta;
+        TextView dia = texto("", 15, true, Color.WHITE);
+        android.widget.CalendarView cal = new android.widget.CalendarView(ctx);
+        t.addView(dia, 0, margen(dp(4), 0, 0, dp(4)));
+        t.addView(cal, 1, lleno(0));
+        Runnable avisos = armando.refrescar;
+        armando.refrescar = () -> {   // cada apertura: hoy (la ventana pudo hacerse otro día)
+            long hoy = System.currentTimeMillis();
+            dia.setText(DateUtils.formatDateTime(ctx, hoy, DateUtils.FORMAT_SHOW_WEEKDAY | DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_YEAR));
+            cal.setDate(hoy, false, true);
+            avisos.run();
+        };
+    }
+
+    /** Entrar o salir del modo escritorio (§3 D8): lo hace el agente; la barra sale cuando él anuncia el estado (OrdenPanel). */
+    View botonEscritorio() {
+        TextView b = pastilla(Barra.activa ? Idioma.t("Salir del modo escritorio", "Exit desktop mode") : Idioma.t("Modo escritorio", "Desktop mode"));
+        b.setOnClickListener(v -> {
+            cerrar();
+            int anuncios = Barra.anuncios;   // un anuncio del agente posterior manda sobre esta respuesta
+            Inicio.peticionAgente(ctx, "escritorio " + (Barra.activa ? "off" : "on"), r -> { if (Barra.anuncios == anuncios) Barra.modo(ctx, r.trim().equals("on")); }, () -> Toast.makeText(ctx, Idioma.t("No se pudo cambiar el modo escritorio", "Couldn't change desktop mode"), Toast.LENGTH_SHORT).show());
+        });
+        return b;
     }
 
     void llenarNoti() {
@@ -803,7 +1005,7 @@ class Paneles {
         } : null);
         LinearLayout f = new LinearLayout(ctx);
         f.setPadding(dp(12), dp(12), dp(12), dp(12));
-        f.setBackground(fondo(SUPERFICIE, 0, 16));
+        f.setBackground(fondo(SUPERFICIE, 0, Fluent.CONTENEDOR));
         ImageView ic = new ImageView(ctx);
         ic.setImageDrawable(iconoPaquete(s.getPackageName()));
         f.addView(ic, new LinearLayout.LayoutParams(dp(36), dp(36)));
@@ -823,7 +1025,7 @@ class Paneles {
         }
         f.addView(textos, margen(dp(12), 0, 0, 0, 1));
         d.addView(f);
-        d.setForeground(new RippleDrawable(ColorStateList.valueOf(0x1FFFFFFF), null, fondo(Color.WHITE, 0, 16)));
+        d.setForeground(new RippleDrawable(ColorStateList.valueOf(0x1FFFFFFF), null, fondo(Color.WHITE, 0, Fluent.CONTENEDOR)));
         d.setOnClickListener(v -> {
             cerrar();
             if (n.contentIntent != null) enviar(n.contentIntent);
@@ -835,9 +1037,9 @@ class Paneles {
     void borrarNoti() {
         if (IslaOyente.activo == null || listaNoti == null) return;
         for (int i = 0; i < listaNoti.getChildCount(); i++)
-            listaNoti.getChildAt(i).animate().translationX(dp(400)).alpha(0f).setStartDelay(i * 25L).setDuration(160).setInterpolator(salida).withLayer();
+            listaNoti.getChildAt(i).animate().translationX(dp(400)).alpha(0f).setStartDelay(i * 25L).setDuration(Fluent.RAPIDO).setInterpolator(salida).withLayer();
         principal.postDelayed(() -> { if (IslaOyente.activo != null) IslaOyente.activo.cancelAllNotifications(); },
-                160 + 25L * listaNoti.getChildCount());
+                Fluent.RAPIDO + 25L * listaNoti.getChildCount());
     }
 
     /** Fila que se descarta deslizándola de lado (más de un tercio del ancho); sin acción, vuelve a su sitio. */
@@ -886,11 +1088,11 @@ class Paneles {
                     if (arrastrando) {
                         arrastrando = false;
                         if (Math.abs(dx) > getWidth() / 3f && e.getActionMasked() == MotionEvent.ACTION_UP) {
-                            animate().translationX(Math.signum(dx) * getWidth()).alpha(0f).setDuration(140).setInterpolator(salida).withEndAction(() -> {
+                            animate().translationX(Math.signum(dx) * getWidth()).alpha(0f).setDuration(Fluent.RAPIDO).setInterpolator(salida).withEndAction(() -> {
                                 if (getParent() instanceof ViewGroup) ((ViewGroup) getParent()).removeView(this);
                                 alQuitar.run();
                             });
-                        } else animate().translationX(0f).alpha(1f).setDuration(167).setInterpolator(entrada);
+                        } else animate().translationX(0f).alpha(1f).setDuration(Fluent.RAPIDO).setInterpolator(entrada);
                         return true;
                     }
                     break;
@@ -904,7 +1106,7 @@ class Paneles {
     void armarRecientes() {
         Vidrio.Fondo f = new Vidrio.Fondo(ctx, 0x59000000);
         raiz.addView(f, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        Runnable fundir = () -> { f.setAlpha(0f); f.animate().alpha(1f).setDuration(180).setInterpolator(entrada); };   // sin capa: Fondo ya se funde sin ella
+        Runnable fundir = () -> { f.setAlpha(0f); f.animate().alpha(1f).setDuration(Fluent.RAPIDO).setInterpolator(entrada); };   // sin capa: Fondo ya se funde sin ella
         fundir.run();
         armando.alAbrir.add(fundir);
         LinearLayout col = columna();
@@ -923,7 +1125,7 @@ class Paneles {
         todo.setOnClickListener(v -> cerrarTodas());
         col.addView(todo, margen(0, dp(12), 0, dp(20)));
         View dock = dock();
-        col.addView(dock, margen(0, 0, 0, dp(28)));
+        col.addView(dock, margen(0, 0, 0, dp(28) + (Barra.activa ? dp(Barra.ALTO) : 0)));   // en escritorio, sobre la barra
         tarjeta = sv;
         salidaY = 0f;
         entrar(sv, dp(36), .94f, 0);   // las tarjetas suben y crecen, como Vista de tareas
@@ -933,13 +1135,16 @@ class Paneles {
             rejillaTareas.setAlpha(1f); rejillaTareas.setTranslationY(0);   // por si se cerró con "Cerrar todo"
             pintarTareas(ultimasTareas);   // al instante con lo último conocido; la respuesta del agente lo corrige
             Inicio.peticionAgente(ctx, "tareas", r -> {
-                String l = r.trim();
+                String l = sinMarca(r.trim());
                 if (!l.equals(ultimasTareas)) { ultimasTareas = l; pintarTareas(l); }
                 cargarMiniaturas(l);   // las de antes, ya
-                Inicio.peticionAgente(ctx, "minis" + enDisco(l), m -> guardarMiniaturas(m), null);   // y las nuevas al llegar
+                Inicio.peticionAgente(ctx, "minis" + enDisco(l), m -> guardarMiniaturas(m, () -> true), null);   // y las nuevas al llegar
             }, null);
         };
     }
+
+    /** "tarea:paquete:1" (marca de enfocada del modo escritorio, OrdenPanel/Barra) -> "tarea:paquete", que es lo que usan Recientes, el selector y el dock. */
+    static String sinMarca(String t) { return t.replaceAll(":[01](,|$)", "$1"); }
 
     static List<String> paquetes(String l) {
         List<String> r = new ArrayList<>();
@@ -997,14 +1202,13 @@ class Paneles {
         Bitmap b = miniaturas.get(pkg);
         if (b != null) mini.setImageBitmap(b);
         marco.addView(mini, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        marco.setForeground(fondo(0, BORDE, 16));
-        Isla.redondear(marco, dp(16));
+        marco.setForeground(fondo(0, BORDE, Fluent.CONTENEDOR));
+        Isla.redondear(marco, dp(Fluent.CONTENEDOR));
         marco.setElevation(dp(12));
         c.addView(marco, new LinearLayout.LayoutParams(ancho, ancho * 2 / 3));   // 3:2, como la pantalla
         c.setOnClickListener(v -> {
-            marco.animate().scaleX(1.04f).scaleY(1.04f).setDuration(140).setInterpolator(entrada);
-            if (a != null && Inicio.instancia != null) Inicio.instancia.abrir(a);   // su tarea (agente) o una nueva
-            else agente("traer " + pkg, null);
+            marco.animate().scaleX(1.04f).scaleY(1.04f).setDuration(Fluent.RAPIDO).setInterpolator(entrada);
+            abrirTarea(pkg);
             cerrar();
         });
         // Deslizar la tarjeta hacia arriba la cierra, como en Recientes de Android y One UI (pedido 19/11); corta, vuelve a su sitio.
@@ -1027,18 +1231,157 @@ class Paneles {
                 tira = false;
                 // un tercio de su alto, o un gesto rápido y corto
                 if (ac == MotionEvent.ACTION_UP && (dy < -v.getHeight() / 3f || dy < -dp(30) && e.getEventTime() - e.getDownTime() < 250)) quitarTarea(pkg, v);
-                else v.animate().translationY(0f).alpha(1f).setDuration(160).setInterpolator(entrada);
+                else v.animate().translationY(0f).alpha(1f).setDuration(Fluent.RAPIDO).setInterpolator(entrada);
                 return true;
             }
         });
         return c;
     }
 
+    /** Trae la tarea de la app (agente: startActivityFromRecents) o, si no hay agente, la abre de nuevo. */
+    void abrirTarea(String pkg) {
+        Inicio.App a = Inicio.instancia == null ? null : Inicio.instancia.buscar(pkg);
+        if (a != null && Inicio.instancia != null) Inicio.instancia.abrir(a);   // su tarea (agente) o una nueva
+        else agente("traer " + pkg, null);
+    }
+
+    // ---------- selector de apps: tres dedos a los lados, como Alt+Tab de Windows 11 (F7/plan/selector_apps.md) ----------
+    // Una tira centrada de acrílico con las apps de Recientes (icono, nombre y miniatura si el agente ya la dio) y un
+    // recuadro del color de acento sobre la elegida. Lo lleva el visor por OrdenPanel: empezar, mover (pasos acumulados),
+    // soltar (abre la elegida) y cancelar. Esc, Atrás o tocar fuera también cancelan (cerrar() de la ventana).
+    LinearLayout tiraSel;
+    final List<String> appsSel = new ArrayList<>();
+    boolean selDesdeInicio, selListo, selSoltado;   // selListo: llegó la lista de esta sesión; selSoltado: se soltó antes
+    int selPasos;
+    volatile int selSesion;   // cada "empezar" es una sesión; las respuestas tardías de otra se tiran (se lee también en el decodificador)
+    String pintadoSel;
+
+    void selector(String fase, int pasos) {
+        if (fase.equals("empezar")) {
+            selDesdeInicio = Inicio.instancia != null && Inicio.instancia.resumida;
+            selPasos = 0;
+            selSesion++;
+            selListo = selSoltado = false;
+            if (!"selector".equals(abierto)) alternar("selector");   // refrescar pinta la tira con lo último conocido
+            else { Hecho h = hechos.get("selector"); if (h != null && h.refrescar != null) h.refrescar.run(); }   // otro "empezar": se vuelve a pedir
+            return;
+        }
+        if (fase.equals("cancelar")) selSoltado = false;   // también si llega en la espera tras soltar: no se abre nada
+        if (!"selector".equals(abierto)) return;   // ya cancelado (Esc, toque) o nunca abierto
+        if (fase.equals("mover")) { selPasos = pasos; marcarSel(); return; }
+        cerrar();
+        if (!fase.equals("soltar")) return;
+        if (selListo) { soltarSel(); return; }
+        // Soltado antes de que llegue la lista de esta sesión: la provisional puede estar vieja (otra app delante). Se decide
+        // al llegar; si el agente tarda (cola con "minis" de hasta 4 s), a los 500 ms con la provisional.
+        selSoltado = true;
+        int s = selSesion;
+        principal.postDelayed(() -> { if (s == selSesion && selSoltado) soltarSel(); }, 500);
+    }
+
+    void soltarSel() {
+        selSoltado = false;
+        int i = Selector.alSoltar(selPasos, appsSel.size(), selDesdeInicio);
+        if (i >= 0) abrirTarea(appsSel.get(i));
+    }
+
+    void armarSelector() {
+        tiraSel = fila();
+        tiraSel.setPadding(dp(12), dp(12), dp(12), dp(12));
+        android.widget.HorizontalScrollView sv = new android.widget.HorizontalScrollView(ctx);
+        sv.setHorizontalScrollBarEnabled(false);
+        sv.setBackground(new Vidrio.Placa(sv, dp(Fluent.CONTENEDOR), 0xB31C1C21));
+        sv.setElevation(dp(24));
+        sv.addView(tiraSel);
+        FrameLayout.LayoutParams l = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        l.leftMargin = l.rightMargin = dp(16);
+        raiz.addView(sv, l);
+        tarjeta = sv;
+        salidaY = 0f;
+        entrar(sv, 0, .96f, 0, Fluent.RAPIDO);
+        armando.refrescar = () -> {
+            pintadoSel = null;
+            pintarSel(ultimasTareas);   // al instante con lo último conocido; la respuesta del agente lo corrige
+            int sesion = selSesion;
+            Inicio.peticionAgente(ctx, "tareas", r -> {
+                if (sesion != selSesion) return;   // de una sesión anterior: ni lista ni miniaturas
+                String t = sinMarca(r.trim());
+                ultimasTareas = t;
+                selListo = true;
+                pintarSel(t);   // también con la ventana ya cerrada: appsSel es la lista con que se decide
+                if (selSoltado) soltarSel();
+                cargarMiniaturas(t);
+                Inicio.peticionAgente(ctx, "minis" + enDisco(t), m -> guardarMiniaturas(m, () -> sesion == selSesion), null);
+            }, () -> { if (sesion == selSesion) { selListo = true; if (selSoltado) soltarSel(); } });   // sin agente: la provisional
+        };
+    }
+
+    void pintarSel(String l) {
+        if (l.equals(pintadoSel)) return;   // la misma lista: la tira y su marca ya están
+        pintadoSel = l;
+        // Como Recientes, sin ayudantes que no están en el cajón; pero la primera, si es la app de delante, se queda (es el hueco 0).
+        List<String> todas = paquetes(l), pkgs = new ArrayList<>();
+        for (int k = 0; k < todas.size(); k++)
+            if (k == 0 && !selDesdeInicio || Inicio.instancia == null || Inicio.instancia.buscar(todas.get(k)) != null) pkgs.add(todas.get(k));
+        appsSel.clear();
+        appsSel.addAll(pkgs);
+        tiraSel.removeAllViews();
+        if (pkgs.isEmpty()) { tiraSel.addView(vacio(Idioma.t("No hay apps recientes", "No recent apps"))); return; }
+        int[] p = pantalla();
+        int ancho = Math.max(dp(120), Math.min(dp(240), (p[0] - dp(64)) / Math.min(pkgs.size(), 5) - dp(16)));
+        for (String pkg : pkgs) {
+            Drawable ic = iconoPaquete(pkg);
+            LinearLayout c = new LinearLayout(ctx);
+            c.setOrientation(LinearLayout.VERTICAL);
+            c.setPadding(dp(8), dp(8), dp(8), dp(8));
+            LinearLayout cab = fila();
+            ImageView i = new ImageView(ctx);
+            i.setImageDrawable(ic);
+            cab.addView(i, new LinearLayout.LayoutParams(dp(20), dp(20)));
+            TextView n = texto(etiqueta(pkg), 13, false, Color.WHITE);
+            n.setSingleLine(true);
+            n.setEllipsize(TextUtils.TruncateAt.END);
+            cab.addView(n, margen(dp(8), 0, 0, 0, 1));
+            c.addView(cab, new LinearLayout.LayoutParams(ancho, dp(28)));
+            FrameLayout marco = new FrameLayout(ctx);
+            marco.setBackgroundColor(colorDe(ic));
+            ImageView grande = new ImageView(ctx);
+            grande.setImageDrawable(ic);
+            marco.addView(grande, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
+            ImageView mini = new ImageView(ctx);
+            mini.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            mini.setTag("mini:" + pkg);
+            Bitmap b = miniaturas.get(pkg);
+            if (b != null) mini.setImageBitmap(b);
+            marco.addView(mini, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            Isla.redondear(marco, dp(Fluent.CONTROL));
+            c.addView(marco, new LinearLayout.LayoutParams(ancho, ancho * p[1] / Math.max(1, p[0])));   // con la forma de la pantalla
+            c.setOnClickListener(v -> { if (!"selector".equals(abierto)) return; cerrar(); abrirTarea(pkg); });   // dedo o clic, como Alt+Tab; no durante la salida
+            tiraSel.addView(c);
+        }
+        marcarSel();
+    }
+
+    /** Recuadro de acento (3 dp, como el foco de Alt+Tab) en la elegida, y la tira se desplaza para que se vea. */
+    void marcarSel() {
+        int m = Selector.marcada(selPasos, appsSel.size(), selDesdeInicio);
+        for (int k = 0; k < appsSel.size() && k < tiraSel.getChildCount(); k++) {
+            View c = tiraSel.getChildAt(k);
+            if (k != m) { c.setBackground(null); continue; }
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(dp(Fluent.CONTENEDOR));
+            g.setColor(0x14FFFFFF);
+            g.setStroke(dp(3), Tema.acento);
+            c.setBackground(g);
+            c.post(() -> c.requestRectangleOnScreen(new android.graphics.Rect(0, 0, c.getWidth(), c.getHeight()), true));
+        }
+    }
+
     void quitarTarea(String pkg, View c) {
         agente("cerrar " + pkg, null);
         miniaturas.remove(pkg);
         fechas.remove(pkg);
-        c.animate().alpha(0f).translationYBy(-dp(32)).scaleX(.92f).scaleY(.92f).setDuration(160).setInterpolator(salida).withLayer().withEndAction(() -> {
+        c.animate().alpha(0f).translationYBy(-dp(32)).scaleX(.92f).scaleY(.92f).setDuration(Fluent.RAPIDO).setInterpolator(salida).withLayer().withEndAction(() -> {
             List<String> resto = new ArrayList<>();
             for (String p : ultimasTareas.split(",")) if (!p.endsWith(":" + pkg) && !p.isEmpty()) resto.add(p);
             ultimasTareas = TextUtils.join(",", resto);
@@ -1051,8 +1394,8 @@ class Paneles {
         ultimasTareas = "";
         miniaturas.clear();
         fechas.clear();
-        if (rejillaTareas != null) rejillaTareas.animate().alpha(0f).translationY(-dp(40)).setDuration(180).setInterpolator(salida).withLayer();
-        principal.postDelayed(this::cerrar, 200);
+        if (rejillaTareas != null) rejillaTareas.animate().alpha(0f).translationY(-dp(40)).setDuration(Fluent.RAPIDO).setInterpolator(salida).withLayer();
+        principal.postDelayed(this::cerrar, Fluent.RAPIDO + 13);
     }
 
     /** " paquete,paquete": las miniaturas que ya hay en files/ (el agente no las repite si no cambiaron). */
@@ -1063,10 +1406,12 @@ class Paneles {
     }
 
     /** Respuesta de "minis": " paquete:jpeg-base64 ..." -> files/mini_<paquete>.jpg (temporal y renombrar), y a la rejilla. */
-    void guardarMiniaturas(String m) {
+    /** vigente: se mira antes de cada archivo y antes de pintar (el selector descarta las de una sesión anterior). */
+    void guardarMiniaturas(String m, java.util.function.BooleanSupplier vigente) {
         File dir = ctx.getFilesDir();
         decodificador.execute(() -> {
             for (String t : m.trim().split(" ")) {
+                if (!vigente.getAsBoolean()) return;
                 int k = t.indexOf(':');
                 if (k <= 0 || !t.substring(0, k).matches("[A-Za-z0-9_.]+")) continue;   // el nombre del archivo sale de aquí
                 File f = new File(dir, "mini_" + t.substring(0, k) + ".jpg"), tmp = new File(dir, f.getName() + ".tmp");
@@ -1074,7 +1419,7 @@ class Paneles {
                 catch (Exception e) { tmp.delete(); continue; }
                 if (!tmp.renameTo(f)) tmp.delete();
             }
-            principal.post(() -> cargarMiniaturas(ultimasTareas));
+            principal.post(() -> { if (vigente.getAsBoolean()) cargarMiniaturas(ultimasTareas); });
         });
     }
 
@@ -1099,8 +1444,10 @@ class Paneles {
                     if (!paquetes(ultimasTareas).contains(pkg)) return;   // la quitaron mientras tanto
                     miniaturas.put(pkg, b);
                     fechas.put(pkg, fecha);
-                    View v = rejillaTareas == null ? null : rejillaTareas.findViewWithTag("mini:" + pkg);
-                    if (v instanceof ImageView) ((ImageView) v).setImageBitmap(b);
+                    for (ViewGroup g : new ViewGroup[]{rejillaTareas, tiraSel}) {   // Recientes y el selector
+                        View v = g == null ? null : g.findViewWithTag("mini:" + pkg);
+                        if (v instanceof ImageView) ((ImageView) v).setImageBitmap(b);
+                    }
                 });
             }
         });
@@ -1125,6 +1472,11 @@ class Paneles {
             ic.setImageDrawable(a.icono);
             ic.setContentDescription(a.nombre);
             ic.setOnClickListener(v -> { ini.abrir(a); cerrar(); });
+            ic.setOnTouchListener((v, e) -> {   // clic derecho = el menú común de la app (Inicio.menuApp)
+                if (e.getActionMasked() != MotionEvent.ACTION_DOWN || (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) == 0) return false;
+                ini.menuDesde(v, a, e, true);
+                return true;
+            });
             barra.addView(ic, margen(dp(6), 0, dp(6), 0, 0, dp(48), dp(48)));
         }
         if (barra.getChildCount() > 0) d.addView(barra, margen(dp(12), 0, 0, 0, 0, ViewGroup.LayoutParams.WRAP_CONTENT, dp(64)));
@@ -1152,9 +1504,36 @@ class Paneles {
             d = c.getResources().getDisplayMetrics().density;
             valor = Math.max(0f, Math.min(1f, inicial));
             pista.setColor(0x4DFFFFFF);
-            lleno.setColor(ACENTO);
+            lleno.setColor(Tema.acento);
             pulgar.setColor(0xFF45454A);
-            centro.setColor(ACENTO);
+            centro.setColor(Tema.acento);
+            // Accesibilidad: control de rango para TalkBack (valor, subir/bajar y "poner a") y flechas del teclado
+            setFocusable(true);
+            setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View h, android.view.accessibility.AccessibilityNodeInfo n) {
+                    super.onInitializeAccessibilityNodeInfo(h, n);
+                    n.setClassName("android.widget.SeekBar");
+                    n.setRangeInfo(new android.view.accessibility.AccessibilityNodeInfo.RangeInfo(android.view.accessibility.AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_PERCENT, 0f, 100f, valor * 100f));
+                    n.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
+                    n.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                    n.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+                }
+                @Override public boolean performAccessibilityAction(View h, int accion, android.os.Bundle args) {
+                    if (accion == android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId() && args != null)
+                        return mover(args.getFloat(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE) / 100f);
+                    if (accion == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) return mover(valor + 0.05f);
+                    if (accion == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) return mover(valor - 0.05f);
+                    return super.performAccessibilityAction(h, accion, args);
+                }
+            });
+        }
+
+        boolean mover(float v) { poner(v); cambio.a(valor); return true; }
+
+        @Override public boolean onKeyDown(int k, android.view.KeyEvent e) {
+            if (k == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) return mover(valor + 0.05f);
+            if (k == android.view.KeyEvent.KEYCODE_DPAD_LEFT) return mover(valor - 0.05f);
+            return super.onKeyDown(k, e);
         }
 
         void poner(float v) { valor = Math.max(0f, Math.min(1f, v)); invalidate(); }
@@ -1250,7 +1629,7 @@ class Paneles {
         TextView t = texto(s, 14, true, Color.WHITE);
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(22), dp(9), dp(22), dp(9));
-        t.setBackground(presionable(fondo(0x1FFFFFFF, BORDE, 20)));
+        t.setBackground(presionable(fondo(0x1FFFFFFF, BORDE, Fluent.CONTROL)));
         return t;
     }
 
@@ -1282,9 +1661,10 @@ class Paneles {
         return g;
     }
 
-    /** Iconos del propio Android (framework-res, también los ocultos como ic_qs_airplane), en el color pedido. */
+    /** Iconos Fluent propios (res/drawable/fl_<nombre>, MIT); si falta, los del propio Android (framework-res, también los ocultos como ic_qs_airplane), en el color pedido. */
     Drawable icono(String nombre, int color) {
-        int id = Resources.getSystem().getIdentifier(nombre, "drawable", "android");
+        int id = ctx.getResources().getIdentifier("fl_" + nombre, "drawable", ctx.getPackageName());
+        if (id == 0) id = Resources.getSystem().getIdentifier(nombre, "drawable", "android");
         Drawable d = ctx.getDrawable(id != 0 ? id : android.R.drawable.ic_menu_help).mutate();
         d.setTint(color);
         return d;

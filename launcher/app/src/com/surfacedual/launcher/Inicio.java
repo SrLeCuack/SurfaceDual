@@ -93,11 +93,11 @@ import org.json.JSONObject;
  * cada app, selección múltiple, carpetas y modo edición al pellizcar. Sobre el fondo de pantalla del sistema.
  */
 public class Inicio extends Activity {
-    static final int ACENTO = 0xFF60CDFF, TARJETA = 0xFF121212, BORDE = 0x1AFFFFFF, TEXTO2 = 0xBFFFFFFF, TEXTO3 = 0x8AFFFFFF;
+    static final int TARJETA = 0xFF121212, BORDE = 0x1AFFFFFF, TEXTO2 = 0xBFFFFFFF, TEXTO3 = 0x8AFFFFFF;
     static final String DOCK_INICIAL = "app.mihon,com.crunchyroll.crunchyroid,com.google.android.youtube,com.netflix.mediaclient,com.android.vending";
     static final String INICIO_INICIAL = "com.android.settings,com.android.vending,com.android.chrome,com.google.android.apps.photos,com.google.android.documentsui,com.google.android.gm";
     static final int PEDIR_VOZ = 51;
-    static final PathInterpolator DESACELERA = new PathInterpolator(0.1f, 0.9f, 0.2f, 1f), ACELERA = new PathInterpolator(0.7f, 0f, 1f, 0.5f);
+    static final PathInterpolator DESACELERA = Fluent.ENTRADA, ACELERA = Fluent.SALIDA;   // curvas Fluent de Windows 11 (Fluent.java)
 
     static class App { String pkg, nombre; ComponentName comp; Drawable icono; }
 
@@ -118,6 +118,7 @@ public class Inicio extends Activity {
     LinearLayout indicador, barraSel;
     View dockVista;
     String nombreCarpetaAbierta;
+    boolean quedaCarpeta;   // el arrastre en curso se soltó dentro de la carpeta abierta: no se cierra al acabar
     boolean movido, resumida, iniciada, rehacerAlCerrar;   // iniciada: visible (onNewIntent llega con la actividad en pausa)
     float inicioX, inicioY;
     GridView rejilla, rejillaCajon;
@@ -128,7 +129,7 @@ public class Inicio extends Activity {
     View anclaPendiente;
     float toqueX, toqueY, largoX, largoY;
     float vacioX, vacioY;
-    boolean gestoVacio, toqueFondo, libre, paginando;
+    boolean gestoVacio, toqueFondo, libre, paginando, tragar;
     float pellizco0;
     VelocityTracker velocidad;
     long ultimoToqueVacio;
@@ -155,6 +156,7 @@ public class Inicio extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Tema.cargar(this);
         // Android cambió de idioma con la app viva: paneles, asa e isla guardan textos ya pintados; el sistema relanza el inicio entero
         if (!Idioma.AL_NACER.equals(java.util.Locale.getDefault().getLanguage())) { android.os.Process.killProcess(android.os.Process.myPid()); return; }
         if (!getSystemService(android.os.UserManager.class).isUserUnlocked()) { esperarDesbloqueo(); return; }
@@ -185,6 +187,9 @@ public class Inicio extends Activity {
         cargarApps();
         mostrar();
         instancia = this;
+        // Modo escritorio: lo sabe el agente (lo observado en WM); el launcher relanzado con el modo puesto vuelve a poner la barra.
+        int anuncios = Barra.anuncios;
+        peticionAgente(this, "estado", r -> { if (Barra.anuncios == anuncios) Barra.modo(this, r.contains(" escritorio=on")); }, null);
         Borde.de(this).actualizar();
         panelDe(getIntent());
     }
@@ -229,7 +234,7 @@ public class Inicio extends Activity {
         if ("cajon".equals(p)) { if (Paneles.yo != null) Paneles.yo.cerrar(); if (cajon == null) abrirCajon(); else if (iniciada) cerrarCajon(); return; }
         if ("editar".equals(p)) { cerrarTodo(); abrirEdicion(); return; }
         if (p != null && p.matches("ajustes|fondo|widgets")) { cerrarTodo(); if (p.equals("ajustes")) Hojas.ajustes(this); else if (p.equals("fondo")) Hojas.fondo(this); else widgets.selector(paginaActual()); return; }
-        if (p != null && p.matches("qs|noti|recientes")) { Paneles.de(this).alternar(p); return; }   // otro valor: se ignora
+        if (p != null && p.matches("qs|noti|recientes|apps")) { Paneles.de(this).alternar(p); return; }   // otro valor: se ignora
         if (Paneles.yo != null) Paneles.yo.cerrar();   // botón de inicio: fuera paneles, cajón y menús; a la página principal
         if (i.getAction() != null && Intent.ACTION_MAIN.equals(i.getAction()) && i.hasCategory(Intent.CATEGORY_HOME) && iniciada) {
             cerrarTodo();
@@ -239,8 +244,13 @@ public class Inicio extends Activity {
 
     @Override protected void onStart() { super.onStart(); if (prefs == null) return; iniciada = true; widgets.reconciliar(); widgets.host.startListening(); widgets.porOmision(); discover.alIniciar(); }
     @Override protected void onStop() { if (prefs != null) { iniciada = false; widgets.host.stopListening(); discover.alParar(); } super.onStop(); }
-    @Override protected void onResume() { super.onResume(); if (prefs == null) return; resumida = true; discover.estado(3); refrescarRecientesDock(); }
-    @Override protected void onPause() { if (prefs != null) { resumida = false; asentar(); discover.estado(1); } super.onPause(); }
+    @Override protected void onResume() { super.onResume(); if (prefs == null) return; resumida = true; discover.estado(3); discover.reavisar(); refrescarRecientesDock(); refrescarBarra(); }   // el inicio vuelve delante: algo se cerró o minimizó
+    // Inicio delante (actividad de arriba): asa y línea del borde pasan a ser vistas suyas, sin superposición (Borde.alojar).
+    // En modo escritorio ni con el Discover de Google abierto no: sus ventanas van encima de la raíz del inicio y las taparían.
+    boolean arriba, asaToque;
+    @Override public void onTopResumedActivityChanged(boolean si) { super.onTopResumedActivityChanged(si); arriba = si; alojarBorde(); }
+    void alojarBorde() { if (prefs != null) Borde.de(this).alojar(arriba && !Barra.activa && !discover.avisado && !isFinishing() ? raiz : null); }
+    @Override protected void onPause() { if (prefs != null) { resumida = false; cortarRueda(); asentar(); discover.estado(1); } super.onPause(); }
 
     /** Un deslizamiento de páginas a medias (pausa, giro, panel abierto) termina en una página, nunca entre dos. */
     void asentar() {
@@ -261,6 +271,7 @@ public class Inicio extends Activity {
     @Override protected void onDestroy() {
         if (prefs == null) { if (alDesbloquear != null) unregisterReceiver(alDesbloquear); super.onDestroy(); return; }
         if (instancia == this) instancia = null;
+        arriba = false; alojarBorde();   // por si no llegó onTopResumedActivityChanged(false): asa y línea vuelven a su ventana
         if (menuActual != null) menuActual.dismiss();
         WallpaperManager.getInstance(this).removeOnColorsChangedListener(fondoCambio);
         Vidrio.avisar.remove(repintarVidrio);
@@ -372,7 +383,7 @@ public class Inicio extends Activity {
             @Override public boolean dispatchDragEvent(DragEvent e) {
                 if (e.getLocalState() instanceof App) {
                     if (e.getAction() == DragEvent.ACTION_DRAG_STARTED) {
-                        inicioX = e.getX(); inicioY = e.getY(); movido = false;
+                        inicioX = e.getX(); inicioY = e.getY(); movido = false; quedaCarpeta = false;
                     } else if (e.getAction() == DragEvent.ACTION_DRAG_LOCATION
                             || e.getAction() == DragEvent.ACTION_DROP) {
                         float dx = e.getX() - inicioX, dy = e.getY() - inicioY;
@@ -439,7 +450,8 @@ public class Inicio extends Activity {
                 if (cajon != null && cajon.getVisibility() != View.VISIBLE) quitarCajon();   // se soltó en el inicio
                 arrastreDesdeCajon = false;
                 if (carpetaAbierta != null) {
-                    if (movido || e.getResult()) cerrarCarpeta();
+                    if (quedaCarpeta) carpetaAbierta.setVisibility(View.VISIBLE);   // se reordenó dentro: sigue abierta
+                    else if (movido || e.getResult()) cerrarCarpeta();
                     else carpetaAbierta.setVisibility(View.VISIBLE);
                 }
             }
@@ -451,7 +463,7 @@ public class Inicio extends Activity {
         carril.alCambiar = this::paginaCambio;
         carril.ir(enDiscoverAntes && carril.base() > 0 ? 0
                 : paginaAnterior >= 0 ? carril.base() + Math.min(paginaAnterior, paginas.size() - 1) : carril.base() + principal(), false);
-        if (cajonAbierto) abrirCajon();
+        if (cajonAbierto && !Barra.activa) abrirCajon();   // al pasar a escritorio el cajón no se reabre como ventana de apps
         if (carpetaAnterior != null) abrirCarpeta(carpetaAnterior);
         assert carpetaAnterior == null || !visibles.containsKey(carpetaAnterior)
                 || carpetaAnterior.equals(nombreCarpetaAbierta) : "Carpeta perdida al reconstruir";
@@ -464,6 +476,7 @@ public class Inicio extends Activity {
         String clave = cf.screenWidthDp + "x" + cf.screenHeightDp + "|" + prefs.getString("dock", DOCK_INICIAL) + "|" + prefs.getBoolean("dock_recientes", false);
         if (!clave.equals(pn.clave)) { pn.olvidar(); pn.clave = clave; }
         raiz.postDelayed(pn::precalentar, 600);
+        if (arriba) alojarBorde();   // raíz nueva: asa y línea se mudan a ella
     }
 
     /** Fondo atenuado con el modo oscuro (opción de "Fondo de pantalla y estilo"); el fondo lo pinta el sistema. */
@@ -489,7 +502,7 @@ public class Inicio extends Activity {
             indicador.addView(p, l);
         }
         if (i < b) discover.visible();
-        if (dockVista != null && cajon == null && edicion == null) dockVista.animate().alpha(i < b ? 0f : 1f).setDuration(160);   // Discover a pantalla completa
+        if (dockVista != null && cajon == null && edicion == null) dockVista.animate().alpha(i < b ? 0f : 1f).setDuration(Fluent.RAPIDO);   // Discover a pantalla completa
     }
 
     View paginaApps(boolean vertical, List<Integer> ids) {
@@ -610,9 +623,10 @@ public class Inicio extends Activity {
         HorizontalScrollView h = new HorizontalScrollView(this);   // con muchas apps fijadas, el dock se desplaza en vez de salirse
         recibir(h, null, false);
         h.setHorizontalScrollBarEnabled(false);
-        h.setBackground(new Vidrio.Placa(h, dp(24), 0x8C1A1A1E));
+        h.setBackground(new Vidrio.Placa(h, dp(Fluent.CONTENEDOR), 0x8C1A1A1E));
         h.setClipToOutline(true);
         h.addView(d, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (Barra.activa) h.setVisibility(View.GONE);   // modo escritorio: la barra de tareas lo sustituye (y lo taparía)
         return h;
     }
 
@@ -622,6 +636,7 @@ public class Inicio extends Activity {
         ic.setContentDescription(a.nombre);
         ic.setOnClickListener(v -> abrir(a));
         ic.setOnTouchListener(this::tocarApp);
+        ic.setTag(a);   // clic derecho (tocarApp)
         ic.setOnLongClickListener(v -> { ofrecerArrastre(v, a); return true; });
         LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(dp(56), dp(56));
         l.leftMargin = l.rightMargin = dp(8);
@@ -632,7 +647,7 @@ public class Inicio extends Activity {
     void refrescarRecientesDock() {
         if (!prefs.getBoolean("dock_recientes", false) || dockVista == null) return;
         peticionAgente(this, "tareas", r -> {
-            String l = r.trim();
+            String l = Paneles.sinMarca(r.trim());
             if (l.equals(Paneles.ultimasTareas) || raiz == null) return;
             Paneles.ultimasTareas = l;
             ViewGroup.LayoutParams lp = dockVista.getLayoutParams();
@@ -705,8 +720,8 @@ public class Inicio extends Activity {
                 marca.setText(si ? "✓" : "");
                 GradientDrawable g = new GradientDrawable();
                 g.setShape(GradientDrawable.OVAL);
-                g.setColor(si ? ACENTO : 0x66000000);
-                g.setStroke(dp(2), si ? ACENTO : Color.WHITE);
+                g.setColor(si ? Tema.acento : 0x66000000);
+                g.setStroke(dp(2), si ? Tema.acento : Color.WHITE);
                 marca.setBackground(g);
             }
             boolean punto = prefs.getBoolean("puntos", true) && (app ? conAvisos.contains(((App) o).pkg) : carpetaConAvisos((String) o));
@@ -728,7 +743,9 @@ public class Inicio extends Activity {
     // ---------- acciones ----------
 
     // Si la app ya tiene tarea, el agente la trae al frente (una tarjeta por app, sin trampolines); si no, se abre normal.
-    void abrir(App a) { peticionAgente(this, "traer " + a.pkg, null, () -> abrir(a, 0)); }
+    void abrir(App a) { peticionAgente(this, "traer " + a.pkg, r -> refrescarBarra(), () -> { abrir(a, 0); refrescarBarra(); }); }
+
+    static void refrescarBarra() { if (Barra.yo != null) Barra.yo.despues(); }   // la barra ve la app nueva cuando ya está abierta
 
     void abrir(App a, int extra) {
         try {
@@ -749,7 +766,12 @@ public class Inicio extends Activity {
     static final android.os.Handler principal = new android.os.Handler(android.os.Looper.getMainLooper());
 
     static void peticionAgente(Context ctx, String cmd, java.util.function.Consumer<String> exito, Runnable fallo) {
-        new Thread(() -> {
+        peticionAgente(ctx, cmd, exito, fallo, r -> new Thread(r).start());
+    }
+
+    /** hilo: dónde se hace la petición (un ejecutor de un solo hilo = en orden). */
+    static void peticionAgente(Context ctx, String cmd, java.util.function.Consumer<String> exito, Runnable fallo, java.util.concurrent.Executor hilo) {
+        hilo.execute(() -> {
             try (android.net.LocalSocket s = new android.net.LocalSocket()) {
                 s.connect(new android.net.LocalSocketAddress("surfacedual.agente"));
                 if (s.getPeerCredentials().getUid() != 0) throw new SecurityException("surfacedual.agente no es el agente");
@@ -762,10 +784,10 @@ public class Inicio extends Activity {
             } catch (Exception e) {
                 if (fallo != null) principal.post(fallo);
             }
-        }).start();
+        });
     }
 
-    void dividir(App a) { peticionAgente(this, "dividir " + a.pkg + "/" + a.comp.getClassName(), null, () -> abrir(a)); }
+    void dividir(App a) { if (Paneles.yo != null) Paneles.yo.cerrar(); peticionAgente(this, "dividir " + a.pkg + "/" + a.comp.getClassName(), r -> refrescarBarra(), () -> abrir(a)); }
 
     void dormir() { peticionAgente(this, "dormir", null, null); }
 
@@ -790,8 +812,8 @@ public class Inicio extends Activity {
     /** El icono "salta" para que se vea cuál se eligió (pedido 16). */
     static void rebotar(View v) {
         v.animate().cancel();
-        v.animate().scaleX(1.14f).scaleY(1.14f).setDuration(110).setInterpolator(DESACELERA)
-                .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(new OvershootInterpolator(3f)));
+        v.animate().scaleX(1.14f).scaleY(1.14f).setDuration(Fluent.RAPIDO).setInterpolator(DESACELERA)
+                .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(Fluent.NORMAL).setInterpolator(new OvershootInterpolator(3f)));
     }
 
     void rebotarApp(App a) {
@@ -815,11 +837,22 @@ public class Inicio extends Activity {
             tocando = false;
             arrastreDesdeCajon = false;
             menuApp(v, a, dentro(v, cajon));
-        } else v.animate().alpha(.35f).setDuration(120).withEndAction(() -> v.postDelayed(() -> v.setAlpha(1f), 400));
+        } else v.animate().alpha(.35f).setDuration(Fluent.RAPIDO).withEndAction(() -> v.postDelayed(() -> v.setAlpha(1f), 400));
         tocando = false;
     }
 
     boolean tocarApp(View v, MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN && (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {   // clic derecho con ratón
+            View ancla = v;
+            Object o = v.getTag();
+            if (v instanceof GridView) {
+                GridView g = (GridView) v;
+                int pos = g.pointToPosition((int) e.getX(), (int) e.getY());
+                o = pos == GridView.INVALID_POSITION ? null : g.getItemAtPosition(pos);
+                if (o != null) ancla = g.getChildAt(pos - g.getFirstVisiblePosition());
+            }
+            if (o instanceof App && ancla != null) { menuDesde(ancla, (App) o, e, dentro(v, cajon)); return true; }
+        }
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: tocando = true; arrastrada = null; anclaArrastre = null; break;
             case MotionEvent.ACTION_UP:
@@ -850,9 +883,9 @@ public class Inicio extends Activity {
                 .setPositiveButton(Idioma.t("Desinstalar", "Uninstall"), (dlg, w) -> {
                     for (App a : l) {
                         View v = getWindow().getDecorView().findViewWithTag(clave(a));
-                        if (v != null) v.animate().scaleX(.3f).scaleY(.3f).alpha(0f).setDuration(200).setInterpolator(ACELERA).withLayer();
+                        if (v != null) v.animate().scaleX(.3f).scaleY(.3f).alpha(0f).setDuration(Fluent.NORMAL).setInterpolator(ACELERA).withLayer();
                         peticionAgente(this, "desinstalar " + a.pkg, null, () -> {
-                            if (v != null) v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(160);
+                            if (v != null) v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(Fluent.RAPIDO);
                             accionApp(a, Intent.ACTION_DELETE);
                         });
                     }
@@ -878,15 +911,22 @@ public class Inicio extends Activity {
             if (v instanceof Button && "Desinstalar".equals(destino) && !desinstalable(a)) return false;   // botón, no carpeta homónima
             if (destino instanceof App && clave(a).equals(clave((App) destino))) return false;
             if (e.getAction() == DragEvent.ACTION_DROP) {
+                // Dentro de la carpeta abierta, sobre otra de sus apps: reordenar (se marca ya: DRAG_ENDED puede llegar antes que el post).
+                if (destino instanceof App && carpetaAbierta != null && nombreCarpetaAbierta != null
+                        && nombreCarpetaAbierta.equals(carpetaDe(a)) && nombreCarpetaAbierta.equals(carpetaDe((App) destino))) {
+                    quedaCarpeta = true;
+                    boolean tras = e.getX() > v.getWidth() / 2f;
+                    String n = nombreCarpetaAbierta;
+                    v.post(() -> reordenarCarpeta(n, a, (App) destino, tras));
+                    return true;
+                }
                 // Como One UI: al centro de un ícono, carpeta; en su borde izquierdo o derecho, desplazarlo.
                 float x = e.getX(), w = Math.max(1, v.getWidth());
                 boolean borde = x < w * 0.3f || x > w * 0.7f, despues = x > w / 2;
                 v.post(() -> {
-                    String carpetaA = carpetaDe(a), carpetaD = destino instanceof App ? carpetaDe((App) destino) : null;
+                    String carpetaD = destino instanceof App ? carpetaDe((App) destino) : null;
                     if (destino == AL_FINAL) mover(a, null, true, enCajon);
-                    else if (destino instanceof App && carpetaA != null && carpetaA.equals(carpetaD) && carpetaAbierta != null) {
-                        reordenarCarpeta(carpetaA, a, (App) destino, despues);
-                    } else if (borde && !(v instanceof Button) && (destino instanceof String || (destino instanceof App && carpetaD == null))) {
+                    else if (borde && !(v instanceof Button) && (destino instanceof String || (destino instanceof App && carpetaD == null))) {
                         mover(a, destino, despues, enCajon);
                     } else if (destino == null) {
                         List<String> d = dock();
@@ -930,6 +970,18 @@ public class Inicio extends Activity {
 
     // ---------- menú de mantener pulsado (fotos O, P y S) ----------
 
+    /** Posición en pantalla del próximo menú (clic derecho: junto al cursor); null = junto al icono. */
+    int[] junto;
+
+    /** El menú de mantener pulsado para el clic derecho (inicio, dock, cajón, ventana de apps, barra de tareas) o el mantener de
+     *  la barra y la ventana de apps (pedido del dueño 3/12): e = el clic derecho (sale junto al cursor) o null (junto al icono). */
+    void menuDesde(View ancla, App a, MotionEvent e, boolean enCajon) {
+        if (prefs == null || a == null) return;
+        tocando = false;   // menú con foco: Esc y clic fuera lo cierran
+        junto = e == null ? null : new int[] { (int) e.getRawX(), (int) e.getRawY() };
+        menuApp(ancla, a, enCajon);
+    }
+
     void menuApp(View ancla, App a, boolean enCajon) {
         LinearLayout t = new LinearLayout(this);
         t.setOrientation(LinearLayout.VERTICAL);
@@ -947,7 +999,7 @@ public class Inicio extends Activity {
         nom.setEllipsize(TextUtils.TruncateAt.END);
         nom.setPadding(dp(44), 0, dp(44), 0);
         cab.addView(nom, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36), Gravity.CENTER));
-        ImageView info = iconoBoton("ic_info_outline_24", 36, x -> { cerrar.run(); accionApp(a, Settings.ACTION_APPLICATION_DETAILS_SETTINGS); });
+        ImageView info = iconoBoton("ic_info_outline_24", 36, x -> { cerrar.run(); if (Paneles.yo != null) Paneles.yo.cerrar(); accionApp(a, Settings.ACTION_APPLICATION_DETAILS_SETTINGS); });
         info.setContentDescription(Idioma.t("Información de la app", "App info"));
         cab.addView(info, new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.END | Gravity.CENTER_VERTICAL));
         t.addView(cab);
@@ -972,7 +1024,7 @@ public class Inicio extends Activity {
             CharSequence txt = s.getShortLabel() != null ? s.getShortLabel() : s.getLongLabel();
             t.addView(filaMenu(ic != null ? ic : a.icono, txt, true, x -> {
                 cerrar.run();
-                try { la.startShortcut(s, null, null); }
+                try { la.startShortcut(s, null, null); refrescarBarra(); if (Paneles.yo != null) Paneles.yo.cerrar(); }
                 catch (RuntimeException e) { Toast.makeText(this, Idioma.t("No se pudo abrir el atajo", "Couldn't open the shortcut"), Toast.LENGTH_SHORT).show(); }
             }));
         }
@@ -987,6 +1039,10 @@ public class Inicio extends Activity {
             prefs.edit().putString("dock", String.join(",", d)).apply();
             mostrar();
         }));
+        if (Barra.activa) t.addView(filaMenu(ico(Barra.anclada(this, a.pkg) ? "ic_menu_close_clear_cancel" : "ic_menu_add"), Barra.textoAncla(Barra.anclada(this, a.pkg)), false,
+                x -> { cerrar.run(); Barra.alternarAncla(this, a.pkg, a.comp); }));
+        if (Barra.yo != null && Barra.yo.abierta(a.pkg)) t.addView(filaMenu(ico("ic_close"), Idioma.t("Cerrar ventana", "Close window"), false,
+                x -> { cerrar.run(); peticionAgente(this, "cerrar " + a.pkg, r -> refrescarBarra(), null); }));
 
         View raya = new View(this);
         raya.setBackgroundColor(0x1FFFFFFF);
@@ -1063,7 +1119,7 @@ public class Inicio extends Activity {
     }
 
     Drawable seleccionable() {
-        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x26FFFFFF), null, fondo(Color.WHITE, 0, 14));
+        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x26FFFFFF), null, fondo(Color.WHITE, 0, Fluent.CONTROL));
     }
 
     LinearLayout.LayoutParams pesoUno() { return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1); }
@@ -1096,7 +1152,7 @@ public class Inicio extends Activity {
         barraSel = new LinearLayout(this);
         barraSel.setGravity(Gravity.CENTER_VERTICAL);
         barraSel.setPadding(dp(8), 0, dp(8), 0);
-        barraSel.setBackground(new Vidrio.Placa(barraSel, dp(26), 0xB31E1E24));
+        barraSel.setBackground(new Vidrio.Placa(barraSel, dp(Fluent.CONTROL), 0xB31E1E24));
         barraSel.setElevation(dp(12));
         barraSel.addView(pildora("ic_minus", Idioma.t("Desinstalar", "Uninstall"), x -> {
             desinstalar(new ArrayList<>(marcadas()));
@@ -1120,7 +1176,7 @@ public class Inicio extends Activity {
         raiz.addView(barraSel, l);
         barraSel.setAlpha(0f);
         barraSel.setTranslationY(dp(16));
-        barraSel.animate().alpha(1f).translationY(0).setDuration(200).setInterpolator(DESACELERA);
+        barraSel.animate().alpha(1f).translationY(0).setDuration(Fluent.NORMAL).setInterpolator(DESACELERA);
         notificarRejillas();
     }
 
@@ -1133,7 +1189,7 @@ public class Inicio extends Activity {
     void salirSeleccion() {
         seleccionando = false;
         seleccion.clear();
-        if (barraSel != null) { View b = barraSel; b.animate().alpha(0f).setDuration(140).withEndAction(() -> raiz.removeView(b)); barraSel = null; }
+        if (barraSel != null) { View b = barraSel; b.animate().alpha(0f).setDuration(Fluent.RAPIDO).withEndAction(() -> raiz.removeView(b)); barraSel = null; }
         notificarRejillas();
     }
 
@@ -1249,22 +1305,22 @@ public class Inicio extends Activity {
         if (!enCajon) ponerEnInicio(clave(a));
         armarItems();
         List<String> ids = new ArrayList<>();
-        for (Object o : enCajon ? itemsCajon : items) if (!id(o).equals(clave(a))) ids.add(id(o));
-        int i = ids.indexOf(id(destino));
-        ids.add(i < 0 ? ids.size() : i + (despues ? 1 : 0), clave(a));
-        prefs.edit().putString(enCajon ? "orden_cajon" : "orden", String.join("\n", ids)).apply();
+        for (Object o : enCajon ? itemsCajon : items) ids.add(id(o));
+        prefs.edit().putString(enCajon ? "orden_cajon" : "orden", String.join("\n", Orden.colocar(ids, clave(a), destino == null ? null : id(destino), despues))).apply();
         refrescar();
     }
 
-    /** Reordena dentro de una carpeta y la deja abierta. */
+    /** Reordena dentro de una carpeta (destino null = al final) y la deja abierta sin repetir su entrada; la app rebota en su sitio nuevo, como en el inicio. */
     void reordenarCarpeta(String carpeta, App a, App destino, boolean despues) {
+        List<App> dentroDe = visibles.get(carpeta);
+        if (dentroDe == null) return;
         List<String> l = new ArrayList<>();
-        for (App x : visibles.get(carpeta)) if (!clave(x).equals(clave(a))) l.add(clave(x));   // el orden que el usuario ve
-        int i = l.indexOf(clave(destino));
-        l.add(i < 0 ? l.size() : i + (despues ? 1 : 0), clave(a));
-        prefs.edit().putString("orden_c:" + carpeta, String.join("\n", l)).apply();
+        for (App x : dentroDe) l.add(clave(x));   // el orden que el usuario ve
+        prefs.edit().putString("orden_c:" + carpeta, String.join("\n", Orden.colocar(l, clave(a), destino == null ? null : clave(destino), despues))).apply();
         refrescar();
-        abrirCarpeta(carpeta);
+        abrirCarpeta(carpeta, false);
+        View c = carpetaAbierta;
+        if (c != null) c.post(() -> { View d = c.findViewWithTag(clave(a)); if (d != null) rebotar(d); });   // tras dibujarse la rejilla nueva
     }
 
     /** Cambio de apps o carpetas: solo las rejillas; los widgets no se vuelven a crear. */
@@ -1347,7 +1403,9 @@ public class Inicio extends Activity {
         nombreCarpetaAbierta = null;
     }
 
-    void abrirCarpeta(String nombre) {
+    void abrirCarpeta(String nombre) { abrirCarpeta(nombre, true); }
+
+    void abrirCarpeta(String nombre, boolean animar) {
         List<App> dentroDe = visibles.get(nombre);
         if (dentroDe == null) return;
         cerrarCarpeta();
@@ -1362,7 +1420,7 @@ public class Inicio extends Activity {
         int alto = Math.min(((dentroDe.size() + 3) / 4) * dp(icono() + 58) + dp(28), (int) (getResources().getDisplayMetrics().heightPixels * 0.7f));
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(new Vidrio.Placa(panel, dp(28), 0xB3202026));
+        panel.setBackground(new Vidrio.Placa(panel, dp(Fluent.CONTENEDOR), 0xB3202026));
         panel.setElevation(dp(16));
         panel.setClickable(true);
         TextView titulo = new TextView(this);
@@ -1390,14 +1448,29 @@ public class Inicio extends Activity {
                 Math.min(dp(520), getResources().getDisplayMetrics().widthPixels - dp(48)),
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         raiz.addView(carpetaAbierta, lleno());
-        panel.setScaleX(.9f); panel.setScaleY(.9f); panel.setAlpha(0f);
-        panel.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200).setInterpolator(DESACELERA);
+        if (animar) {
+            panel.setScaleX(.9f); panel.setScaleY(.9f); panel.setAlpha(0f);
+            panel.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(Fluent.NORMAL).setInterpolator(DESACELERA);
+        }
         nombreCarpetaAbierta = nombre;
         g.setOnItemClickListener((p, v, i, id) -> {
             if (seleccionando) { pulsar(v, dentroDe.get(i), enCajon); return; }
             cerrarCarpeta(); abrir(dentroDe.get(i)); if (enCajon) cerrarCajon();
         });
         g.setOnItemLongClickListener((p, v, i, id) -> { ofrecerArrastre(v, dentroDe.get(i)); return true; });
+        // Soltar en un hueco de la carpeta (tras la última app): pasa al final de la carpeta.
+        g.setOnDragListener((v, e) -> {
+            if (!(e.getLocalState() instanceof App) || !nombre.equals(carpetaDe((App) e.getLocalState()))) return false;
+            if (e.getAction() != DragEvent.ACTION_DROP) return true;
+            // Solo tras la última celda (debajo o a su derecha); soltar en su propio sitio o entre filas no la mueve.
+            View u = g.getChildAt(g.getChildCount() - 1);
+            if (u == null || g.getLastVisiblePosition() != dentroDe.size() - 1
+                    || !(e.getY() > u.getBottom() || e.getY() >= u.getTop() && e.getX() > u.getRight())) return false;
+            quedaCarpeta = true;
+            App a = (App) e.getLocalState();
+            v.post(() -> reordenarCarpeta(nombre, a, null, true));
+            return true;
+        });
     }
 
     void meter(String nombre, App... agregar) {
@@ -1458,6 +1531,7 @@ public class Inicio extends Activity {
     // ---------- cajón de apps (foto R): deslizar hacia arriba sobre el inicio ----------
 
     void abrirCajon() {
+        if (Barra.activa) { Paneles pn = Paneles.de(this); if (!"apps".equals(pn.abierto)) pn.alternar("apps"); return; }   // modo escritorio: el gesto del cajón abre la ventana de apps (§3 D7)
         if (cajon != null) return;
         long t0 = SystemClock.uptimeMillis();
         cerrarCarpeta();
@@ -1476,7 +1550,7 @@ public class Inicio extends Activity {
         rejillaCajon.setVerticalSpacing(dp(6));
         rejillaCajon.setSelector(android.R.color.transparent);
         rejillaCajon.setVerticalScrollBarEnabled(false);
-        rejillaCajon.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        rejillaCajon.setOverScrollMode(View.OVER_SCROLL_NEVER);   // rebote medido (F7/plan/ipad_windows11_implementacion.md): cuadro_p95 3,5 -> 7,2 ms; sin rebote hasta medir GPU real
         vistaCajon.clear();
         vistaCajon.addAll(itemsCajon);
         adaptadorCajon = new Rejilla(vistaCajon, true);
@@ -1490,14 +1564,14 @@ public class Inicio extends Activity {
         col.addView(rejillaCajon, lg);
         resultadosAjustes = new LinearLayout(this);
         resultadosAjustes.setOrientation(LinearLayout.VERTICAL);
-        resultadosAjustes.setBackground(new Vidrio.Placa(resultadosAjustes, dp(20), 0xB31E1E24));
+        resultadosAjustes.setBackground(new Vidrio.Placa(resultadosAjustes, dp(Fluent.CONTENEDOR), 0xB31E1E24));
         LinearLayout.LayoutParams lra = new LinearLayout.LayoutParams(Math.min(dp(520), ancho), ViewGroup.LayoutParams.WRAP_CONTENT);
         col.addView(resultadosAjustes, lra);
 
         LinearLayout barra = new LinearLayout(this);   // buscador abajo, con micrófono
         barra.setGravity(Gravity.CENTER_VERTICAL);
         barra.setPadding(dp(16), 0, dp(6), 0);
-        barra.setBackground(new Vidrio.Placa(barra, dp(26), 0xCC26262C));
+        barra.setBackground(new Vidrio.Placa(barra, dp(Fluent.CONTROL), 0xCC26262C));
         barra.setElevation(dp(10));
         ImageView lupa = new ImageView(this);
         lupa.setImageDrawable(Paneles.de(this).icono("ic_search", TEXTO2));
@@ -1550,11 +1624,11 @@ public class Inicio extends Activity {
         raiz.addView(c, raiz.indexOfChild(zonasArrastre), lleno());   // debajo de las zonas de soltar y de lo que se abra encima
         fondoCajon.setAlpha(0f);
         col.setTranslationY(dp(48));
-        fondoCajon.animate().alpha(1f).setDuration(167).setInterpolator(DESACELERA).withEndAction(() -> {
+        fondoCajon.animate().alpha(1f).setDuration(Fluent.RAPIDO).setInterpolator(DESACELERA).withEndAction(() -> {
             if (cajon == c && arrastrada == null) { carril.setVisibility(View.INVISIBLE); raiz.setBackground(null); }   // lo de debajo (y el velo) no se dibuja de más
         });
-        col.animate().translationY(0).setDuration(220).setInterpolator(DESACELERA);
-        dockVista.animate().alpha(0f).setDuration(120);
+        Fluent.muelle(col, View.TRANSLATION_Y, 0f, 0f, 1f, null);
+        dockVista.animate().alpha(0f).setDuration(Fluent.RAPIDO);
         indicador.setVisibility(View.INVISIBLE);
         c.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
@@ -1572,12 +1646,13 @@ public class Inicio extends Activity {
         ocultarTeclado();
         carril.setVisibility(View.VISIBLE);
         atenuar();
-        dockVista.animate().alpha(1f).setDuration(160);
+        dockVista.animate().alpha(1f).setDuration(Fluent.RAPIDO);
         indicador.setVisibility(View.VISIBLE);
         cajon = null;
-        c.getChildAt(0).animate().alpha(0f).setDuration(140).setInterpolator(ACELERA);
-        for (int i = 1; i < c.getChildCount(); i++) c.getChildAt(i).animate().translationY(dp(48)).alpha(0f).setDuration(120).setInterpolator(ACELERA);
-        c.postDelayed(() -> raiz.removeView(c), 150);
+        c.getChildAt(0).animate().alpha(0f).setDuration(Fluent.RAPIDO).setInterpolator(ACELERA);
+        for (int i = 1; i < c.getChildCount(); i++) Fluent.parar(c.getChildAt(i));
+        for (int i = 1; i < c.getChildCount(); i++) c.getChildAt(i).animate().translationY(dp(48)).alpha(0f).setDuration(Fluent.RAPIDO).setInterpolator(ACELERA);
+        c.postDelayed(() -> raiz.removeView(c), Fluent.RAPIDO + 3);
         rejillaCajon = null; adaptadorCajon = null; buscarCajon = null; resultadosAjustes = null;
     }
 
@@ -1686,10 +1761,10 @@ public class Inicio extends Activity {
         LinearLayout cab = new LinearLayout(this);
         cab.setGravity(Gravity.CENTER_VERTICAL);
         ImageView volver = iconoBoton("ic_ab_back_material", 44, v -> cerrarHoja());
-        volver.setColorFilter(ACENTO);
+        volver.setColorFilter(Tema.acento);
         cab.addView(volver, new LinearLayout.LayoutParams(dp(44), dp(44)));
         TextView t = new TextView(this);
-        estilo(t, 22, true, ACENTO);
+        estilo(t, 22, true, Tema.acento);
         t.setText(titulo);
         t.setPadding(dp(8), 0, 0, 0);
         cab.addView(t);
@@ -1708,8 +1783,8 @@ public class Inicio extends Activity {
         raiz.addView(h, lleno());
         fondoHoja.setAlpha(0f);
         col.setTranslationY(dp(32));
-        fondoHoja.animate().alpha(1f).setDuration(167).setInterpolator(DESACELERA);
-        col.animate().translationY(0).setDuration(220).setInterpolator(DESACELERA);
+        fondoHoja.animate().alpha(1f).setDuration(Fluent.RAPIDO).setInterpolator(DESACELERA);
+        Fluent.muelle(col, View.TRANSLATION_Y, 0f, 0f, 1f, null);
         return h;
     }
 
@@ -1717,14 +1792,22 @@ public class Inicio extends Activity {
         FrameLayout h = hoja;
         if (h == null) return;
         hoja = null;
+        Fluent.parar(h.getChildAt(1));
         if (rehacerAlCerrar) { rehacerAlCerrar = false; raiz.removeView(h); mostrar(); return; }   // cambió el tamaño o la cuadrícula
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(h.getWindowToken(), 0);
-        h.getChildAt(0).animate().alpha(0f).setDuration(140).setInterpolator(ACELERA);
-        h.getChildAt(1).animate().translationY(dp(32)).alpha(0f).setDuration(120).setInterpolator(ACELERA);
-        h.postDelayed(() -> raiz.removeView(h), 150);
+        h.getChildAt(0).animate().alpha(0f).setDuration(Fluent.RAPIDO).setInterpolator(ACELERA);
+        h.getChildAt(1).animate().translationY(dp(32)).alpha(0f).setDuration(Fluent.RAPIDO).setInterpolator(ACELERA);
+        h.postDelayed(() -> raiz.removeView(h), Fluent.RAPIDO + 3);
     }
 
     // ---------- modo edición (pellizco) ----------
+
+    /** Pellizco del trackpad (OrdenPanel.PELLIZCO): lo mismo que el de la pantalla, y solo con el inicio delante y libre. */
+    void pellizcar() {
+        if (prefs == null || !resumida || cajon != null || enDiscover() || discover.ultimo > 0f || carpetaAbierta != null || arrastrada != null
+                || menuActual != null || hoja != null || seleccionando || (Paneles.yo != null && Paneles.yo.abierto != null)) return;
+        abrirEdicion();
+    }
 
     void abrirEdicion() {
         if (edicion != null || carril == null) return;
@@ -1794,7 +1877,7 @@ public class Inicio extends Activity {
 
     /** Ventana flotante de vidrio junto al ancla. Con el dedo aún puesto no es modal: moverlo inicia el arrastre (dispatchTouchEvent). */
     PopupWindow mostrarVentana(View contenido, View ancla) {
-        contenido.setBackground(new Vidrio.Placa(contenido, dp(24), 0xD91E1E24));
+        contenido.setBackground(new Vidrio.Placa(contenido, dp(Fluent.CONTENEDOR), 0xD91E1E24));
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(contenido);
@@ -1816,7 +1899,15 @@ public class Inicio extends Activity {
         int[] p = new int[2];
         ancla.getLocationOnScreen(p);
         int alto = scroll.getMeasuredHeight(), debajo = getResources().getDisplayMetrics().heightPixels - p[1] - ancla.getHeight();
-        ventana.showAsDropDown(ancla, 0, debajo < alto + dp(16) ? -(ancla.getHeight() + alto + dp(8)) : -dp(8));
+        int[] j = junto;
+        junto = null;
+        if (j != null) {   // clic derecho: la esquina en el cursor, y hacia arriba o a la izquierda si no cabe (como Windows)
+            android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+            int ancho = scroll.getMeasuredWidth();
+            ventana.setIsLaidOutInScreen(true);   // coordenadas de pantalla también colgado de la barra o de la ventana de apps
+            ventana.showAtLocation(ancla, Gravity.NO_GRAVITY, j[0] + ancho > m.widthPixels ? Math.max(0, j[0] - ancho) : j[0],
+                    j[1] + alto > m.heightPixels - dp(8) ? Math.max(0, j[1] - alto) : j[1]);
+        } else ventana.showAsDropDown(ancla, 0, debajo < alto + dp(16) ? -(ancla.getHeight() + alto + dp(8)) : -dp(8));
         return ventana;
     }
 
@@ -1857,16 +1948,23 @@ public class Inicio extends Activity {
         int accion = e.getActionMasked();
         toqueX = e.getRawX(); toqueY = e.getRawY();
         int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        if (accion == MotionEvent.ACTION_DOWN) asaToque = Borde.yo != null && Borde.yo.tocaAsa(toqueX, toqueY);
+        if (asaToque) return super.dispatchTouchEvent(e);   // el asa (encima de todo) recibe el gesto entero
         if (accion == MotionEvent.ACTION_DOWN) {
             vacioX = toqueX; vacioY = toqueY;
             libre = carpetaAbierta == null && arrastrada == null && menuActual == null && hoja == null && edicion == null && !seleccionando;
             gestoVacio = libre && cajon == null;
-            gestoConsumido = false; paginando = false; pellizco0 = 0; cortina = false;
+            gestoConsumido = false; paginando = false; pellizco0 = 0; cortina = false; tragar = false;
+            cortarRueda();
             if (velocidad == null) velocidad = VelocityTracker.obtain(); else velocidad.clear();
         } else if (accion == MotionEvent.ACTION_POINTER_DOWN) {
             gestoVacio = false;
             pendienteArrastre = null; anclaPendiente = null;
-            if (e.getPointerCount() == 2 && libre && cajon == null && !paginando) pellizco0 = distancia(e);
+            // El primer dedo pudo empezar a pasar página antes de que llegue el segundo (dedos reales): el pellizco gana.
+            if (e.getPointerCount() == 2 && libre && cajon == null && !enDiscover()) {
+                if (paginando) { paginando = false; carril.cancelar(); tragar = true; }   // lo que queda del gesto no llega a los iconos
+                pellizco0 = distancia(e);
+            }
         }
         if (velocidad != null) velocidad.addMovement(e);
         if (gestoConsumido) {
@@ -1887,6 +1985,10 @@ public class Inicio extends Activity {
             cancelarHijos(e);
             gestoConsumido = true;
             abrirEdicion();
+            return true;
+        }
+        if (tragar) {   // paso de página deshecho por un segundo dedo: solo queda ver si es pellizco
+            if (accion == MotionEvent.ACTION_UP || accion == MotionEvent.ACTION_CANCEL) { tragar = false; tocando = false; gestoVacio = false; }
             return true;
         }
         if (paginando) {
@@ -1987,7 +2089,7 @@ public class Inicio extends Activity {
     /** ¿Hay bajo el dedo algo que aún se desplace hacia abajo (página de widgets, columna o rejilla)? Entonces no es el cajón. */
     static boolean desplazaHaciaAbajo(View v, float x, float y) {
         if (v == null || v.getVisibility() != View.VISIBLE || !dentroDe(v, x, y)) return false;
-        if ((v instanceof ScrollView || v instanceof GridView) && v.canScrollVertically(1)) return true;
+        if (v.canScrollVertically(1)) return true;   // ScrollView, GridView, ListView, RecyclerView, WebView...
         if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++)
             if (desplazaHaciaAbajo(((ViewGroup) v).getChildAt(i), x, y)) return true;
         return false;
@@ -1997,6 +2099,69 @@ public class Inicio extends Activity {
         int[] p = new int[2];
         v.getLocationOnScreen(p);
         return x >= p[0] && y >= p[1] && x < p[0] + v.getWidth() && y < p[1] + v.getHeight();
+    }
+
+    // ---------- trackpad de dos dedos (llega como rueda: ACTION_SCROLL): mismos gestos que el dedo, un camino ----------
+    // Logica en RuedaGesto (autotest). Se mueve el CONTENIDO como pide Windows: el sentido sale de su "direccion de
+    // desplazamiento" (con la de serie, dedos arriba = VSCROLL negativo = abrir el cajon); si queda al reves, la preferencia
+    // "rueda_invertir" lo da la vuelta. El puntero virtual no se mueve: su posicion solo dice si hay una lista debajo.
+    final RuedaGesto rueda = new RuedaGesto();
+    int ruedaModo = RuedaGesto.ESPERAR;
+    boolean ruedaInv;      // sentido fijado por gesto: abrir/cerrar el cajón cambia "inv" a mitad de la inercia (y daría una vuelta falsa)
+    boolean ruedaPagina;   // el gesto lleva el carril con los dedos: se suelta al acabar la racha
+    final Runnable finRueda = this::finRueda;
+
+    void finRueda() {
+        getWindow().getDecorView().removeCallbacks(finRueda);
+        if (ruedaPagina) { ruedaPagina = false; if (carril != null) carril.soltar(0); }
+    }
+
+    /** Corta la racha: lo que llegue despues (DOWN, pausa, panel abierto) es un gesto nuevo. */
+    void cortarRueda() { finRueda(); rueda.ultimo = -1; }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        if (prefs == null || carril == null || e.getActionMasked() != MotionEvent.ACTION_SCROLL
+                || !e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER)) return super.dispatchGenericMotionEvent(e);
+        // El agente marca en GENERIC_1 el panel táctil con la dirección invertida en Windows: fuera del cajón mandan los dedos; dentro, la lista (dedos abajo la baja: cerrar ahí no la dejaría moverse).
+        long antes = rueda.ultimo;
+        if (antes < 0 || e.getEventTime() - antes > (rueda.usado ? RuedaGesto.REFRACTARIO : RuedaGesto.HUECO))
+            ruedaInv = prefs.getBoolean("rueda_invertir", false) ^ (cajon == null && e.getAxisValue(MotionEvent.AXIS_GENERIC_1) != 0);
+        boolean inv = ruedaInv;
+        float rdx = RuedaGesto.dx(e.getAxisValue(MotionEvent.AXIS_HSCROLL), inv), rdy = RuedaGesto.dy(e.getAxisValue(MotionEvent.AXIS_VSCROLL), inv);
+        if (rueda.nuevo(e.getEventTime(), rdx, rdy)) {   // también al dar la vuelta (F7/plan/dos_dedos_fiable.md)
+            boolean desplazando = ruedaModo == RuedaGesto.PASAR && antes >= 0 && e.getEventTime() - antes <= RuedaGesto.HUECO;
+            finRueda(); ruedaModo = desplazando ? RuedaGesto.PASAR : RuedaGesto.ESPERAR;   // una lista que se desplaza y vuelve sigue siendo scroll
+        }
+        boolean libreR = carpetaAbierta == null && arrastrada == null && menuActual == null && hoja == null && edicion == null && !seleccionando;
+        int eje = rueda.sumar(rdx, rdy);
+        if (!libreR && ruedaModo != RuedaGesto.PASAR) { finRueda(); ruedaModo = RuedaGesto.PASAR; }   // el bloqueo dura hasta un hueco real (la inercia no reabre)
+        if (ruedaModo == RuedaGesto.ESPERAR) {
+            boolean enCajon = cajon != null;
+            ruedaModo = RuedaGesto.decidir(eje, rueda.ay, enCajon, enDiscover(),
+                    enCajon && (rejillaCajon == null || !rejillaCajon.canScrollVertically(-1)),
+                    !enCajon && (e.getRawY() >= getResources().getDisplayMetrics().heightPixels - dp(48)   // borde inferior: del visor
+                            || desplazaHaciaAbajo(paginaVisible(), e.getRawX(), e.getRawY())), carril.puede(rueda.ax));
+            if (ruedaModo == RuedaGesto.PAGINAR) { carril.empezar(rueda.ax); ruedaPagina = true; }
+        }
+        switch (ruedaModo) {
+            case RuedaGesto.PASAR: return super.dispatchGenericMotionEvent(e);
+            case RuedaGesto.ABRIR: if (rueda.dispara(true)) abrirCajon(); return true;
+            case RuedaGesto.CERRAR: if (rueda.dispara(false)) cerrarCajon(); return true;
+            case RuedaGesto.PAGINAR: {
+                if (rueda.usado) return true;   // ya cambió: la inercia se traga
+                if (rueda.pasaPagina()) {   // decide ya (60-95 ms tras tocar), no al acabar la inercia
+                    ruedaPagina = false; getWindow().getDecorView().removeCallbacks(finRueda);
+                    carril.soltar(Math.signum(rueda.ax) * dp(2000)); return true;   // ax<0 = dedos a la izquierda = página siguiente; ax>0 en la 0 = abrir Discover
+                }
+                float w = Math.max(1, carril.getWidth());
+                carril.mover(Math.max(-w, Math.min(w, rueda.ax * dp(100))));   // 100 dp por muesca; nunca mas de una pagina por gesto
+                View d = getWindow().getDecorView();
+                d.removeCallbacks(finRueda);
+                d.postDelayed(finRueda, RuedaGesto.HUECO + 30);
+                return true;
+            }
+            default: return true;   // eje aun sin fijar o lateral dentro del cajon: no se cuela como scroll
+        }
     }
 
     boolean gestoConsumido;
@@ -2010,7 +2175,7 @@ public class Inicio extends Activity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         // Escribir con el cajón cerrado lo abre y busca (como Inicio de Windows).
-        if (prefs != null && e.getAction() == KeyEvent.ACTION_DOWN && cajon == null && hoja == null && e.isPrintingKey() && !e.isCtrlPressed()) {
+        if (prefs != null && !Barra.activa && e.getAction() == KeyEvent.ACTION_DOWN && cajon == null && hoja == null && e.isPrintingKey() && !e.isCtrlPressed()) {
             abrirCajon();
             buscarCajon.requestFocus();
         }
@@ -2052,7 +2217,7 @@ public class Inicio extends Activity {
         estilo(b, 16, true, colorTexto);
         b.setMinHeight(dp(48));
         b.setPadding(dp(24), 0, dp(24), 0);
-        b.setBackground(fondo(fondoColor, borde, 24));
+        b.setBackground(fondo(fondoColor, borde, Fluent.CONTROL));
         b.setStateListAnimator(null);
         return b;
     }

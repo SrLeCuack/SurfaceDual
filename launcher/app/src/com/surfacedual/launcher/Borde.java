@@ -44,7 +44,10 @@ class Borde {
     final SharedPreferences prefs;
     final Paneles p;   // piezas de estilo compartidas (iconos, textos, vidrio)
     View asa, panel, editor, linea;
-    WindowManager.LayoutParams lpAsa;
+    WindowManager.LayoutParams lpAsa, lpLinea;
+    // Raíz del inicio cuando está delante: asa y línea viven ahí como vistas y no como ventanas superpuestas, así Android no
+    // muestra "Surface Dual se muestra sobre otras apps" mientras no hay nada nuestro encima de una app (F7/plan/notificaciones.md).
+    FrameLayout enInicio;
 
     static Borde de(Context c) {
         if (yo == null) yo = new Borde(c.getApplicationContext());
@@ -65,7 +68,7 @@ class Borde {
                 cerrarPanel();
                 if (asa != null && lpAsa != null) {
                     lpAsa.y = Math.max(p.barraEstado(), Math.min(prefs.getInt("asa_y", p.pantalla()[1] / 4), p.pantalla()[1] - lpAsa.height));
-                    try { wm.updateViewLayout(asa, lpAsa); } catch (IllegalArgumentException ignored) { }
+                    colocar(asa, lpAsa);
                 }
                 publicar();
             }
@@ -81,7 +84,7 @@ class Borde {
         if (activo() && asa == null && Settings.canDrawOverlays(ctx)) ponerAsa();
         else if (!activo() && asa != null) {
             cerrarPanel();
-            try { wm.removeViewImmediate(asa); } catch (IllegalArgumentException ignored) { }
+            sacar(asa);
             if (panelHecho != null) try { wm.removeViewImmediate(panelHecho); } catch (IllegalArgumentException ignored) { }
             panelHecho = null; panel = null;
             asa = null;
@@ -106,7 +109,7 @@ class Borde {
         View v = new View(ctx) {
             final android.graphics.Paint pin = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
             float x0, y0, yVentana; boolean moviendo, hecho;
-            final Runnable largo = () -> { moviendo = true; animate().scaleX(1.6f).setDuration(120); };
+            final Runnable largo = () -> { moviendo = true; animate().scaleX(1.6f).setDuration(Fluent.RAPIDO); };
             // Sutil pero visible sobre cualquier fondo (pedido 17/11: casi no se veía): blanco al 60 % con halo oscuro, como One UI.
             { pin.setColor(0x99FFFFFF); pin.setShadowLayer(p.dp(2), 0, 0, 0x66000000); setPivotX(p.dp(22)); }
             @Override protected void onDraw(android.graphics.Canvas c) {   // raya fina y redonda, casi transparente
@@ -123,7 +126,7 @@ class Borde {
                         float dx = e.getRawX() - x0, dy = e.getRawY() - y0;
                         if (moviendo) {
                             lpAsa.y = Math.round(Math.max(p.barraEstado(), Math.min(yVentana + dy, p.pantalla()[1] - lpAsa.height)));
-                            try { wm.updateViewLayout(this, lpAsa); } catch (IllegalArgumentException ignored) { }
+                            colocar(this, lpAsa);
                         } else if (!hecho && dx < -p.dp(16) && -dx > Math.abs(dy)) { removeCallbacks(largo); hecho = true; abrirPanel(); }
                         else if (Math.abs(dy) > p.dp(12) && !moviendo) removeCallbacks(largo);
                         return true;
@@ -132,7 +135,7 @@ class Borde {
                         removeCallbacks(largo);
                         if (moviendo) {
                             moviendo = false;
-                            animate().scaleX(1f).setDuration(160);
+                            animate().scaleX(1f).setDuration(Fluent.RAPIDO);
                             prefs.edit().putInt("asa_y", lpAsa.y).apply();
                             publicar();
                         } else if (!hecho && e.getActionMasked() == MotionEvent.ACTION_UP
@@ -143,7 +146,7 @@ class Borde {
             }
         };
         v.setContentDescription(Idioma.t("Panel Edge", "Edge panel"));
-        try { wm.addView(v, lpAsa); asa = v; } catch (RuntimeException e) { asa = null; }
+        asa = meter(v, lpAsa) ? v : null;
     }
 
     /**
@@ -168,7 +171,7 @@ class Borde {
     }
 
     void ponerLinea() {
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(p.dp(300), p.dp(20), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams lp = lpLinea = new WindowManager.LayoutParams(p.dp(300), p.dp(20), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
@@ -188,7 +191,57 @@ class Borde {
                 c.drawRoundRect(x, y, x + w, y + h, r, r, claro);
             }
         };
-        try { wm.addView(v, lp); linea = v; } catch (RuntimeException e) { linea = null; }
+        linea = meter(v, lp) ? v : null;
+    }
+
+    /** Inicio delante (su raíz) o no (null): asa y línea cambian de sitio sin rehacerse (Inicio.alojarBorde). */
+    void alojar(FrameLayout r) {
+        if (r == enInicio && enSitio(asa) && enSitio(linea)) return;
+        sacar(asa); sacar(linea);
+        enInicio = r;
+        if (asa != null && !meter(asa, lpAsa)) asa = null;
+        if (linea != null && !meter(linea, lpLinea)) linea = null;
+        if (asa == null) publicar();   // sin asa el visor deja de reservarle la franja
+        assert enSitio(asa) && enSitio(linea) : "asa o línea fuera de su sitio";
+    }
+
+    /** Ya está donde toca: en la raíz del inicio o, sin ella, en su propia ventana (su padre es entonces el ViewRootImpl). */
+    boolean enSitio(View v) { return v == null || (enInicio != null ? v.getParent() == enInicio : !(v.getParent() instanceof ViewGroup)); }
+
+    /** En la raíz del inicio (encima de todo lo suyo) o, si no está delante, en una ventana superpuesta. */
+    boolean meter(View v, WindowManager.LayoutParams lp) {
+        if (enInicio != null) {
+            FrameLayout.LayoutParams l = new FrameLayout.LayoutParams(lp.width, lp.height, lp.gravity);
+            l.topMargin = lp.y;
+            v.setTranslationY(0f);
+            v.setElevation(p.dp(200));   // sin fondo no da sombra: solo la pone por encima del cajón, hojas y carpetas
+            if (lp.alpha < 1f) v.setAlpha(lp.alpha);   // la línea: mismo tono que en su ventana (alfa 0,8)
+            enInicio.addView(v, l);
+            return true;
+        }
+        if (lp.alpha < 1f) v.setAlpha(1f);   // en ventana el alfa lo pone la ventana
+        try { wm.addView(v, lp); return true; } catch (RuntimeException e) { return false; }
+    }
+
+    void sacar(View v) {
+        if (v == null) return;
+        if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
+        else if (v.getParent() != null) try { wm.removeViewImmediate(v); } catch (IllegalArgumentException ignored) { }   // ViewRootImpl: ya es su padre antes del primer dibujo
+    }
+
+    void colocar(View v, WindowManager.LayoutParams lp) {
+        // En la raíz del inicio se desplaza sin rehacer la distribución de toda la pantalla en cada movimiento del dedo.
+        if (v.getParent() instanceof ViewGroup) v.setTranslationY(lp.y - ((FrameLayout.LayoutParams) v.getLayoutParams()).topMargin);
+        else try { wm.updateViewLayout(v, lp); } catch (IllegalArgumentException ignored) { }
+    }
+
+    /** El dedo cae en el asa puesta en el inicio: el inicio no se lo queda para sus gestos (pasar página, cajón). */
+    boolean tocaAsa(float x, float y) {
+        View v = asa;
+        if (v == null || enInicio == null || v.getParent() != enInicio) return false;
+        int[] o = new int[2];
+        v.getLocationOnScreen(o);
+        return x >= o[0] && x < o[0] + v.getWidth() && y >= o[1] && y < o[1] + v.getHeight();
     }
 
     List<String> elegidas() {
@@ -237,8 +290,9 @@ class Borde {
         raiz.requestFocus();
         col.setTranslationX(p.dp(120));
         col.setAlpha(0f);
-        col.animate().translationX(0).alpha(1f).setDuration(200).setInterpolator(Inicio.DESACELERA).withLayer();
-        if (asa != null) asa.animate().alpha(0f).setDuration(120);
+        Fluent.muelle(col, View.TRANSLATION_X, 0f, 0f, 1f, null);
+        col.animate().alpha(1f).setDuration(Fluent.NORMAL).setInterpolator(Inicio.DESACELERA).withLayer();
+        if (asa != null) asa.animate().alpha(0f).setDuration(Fluent.RAPIDO);
     }
 
     FrameLayout hacerPanel() {
@@ -275,7 +329,7 @@ class Borde {
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.setPadding(p.dp(8), p.dp(14), p.dp(8), p.dp(8));
-        col.setBackground(new Vidrio.Placa(col, p.dp(32), 0xB31C1C21));
+        col.setBackground(new Vidrio.Placa(col, p.dp(Fluent.CONTENEDOR), 0xB31C1C21));
         col.setElevation(p.dp(16));
         col.setClickable(true);
         col.addView(rejilla, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 0, 1));
@@ -304,9 +358,10 @@ class Borde {
         View v = panel;
         if (v == null) return;
         panel = null;
-        if (asa != null) asa.animate().alpha(1f).setDuration(160);
+        if (asa != null) asa.animate().alpha(1f).setDuration(Fluent.RAPIDO);
         View col = ((ViewGroup) v).getChildAt(0);
-        col.animate().translationX(p.dp(120)).alpha(0f).setDuration(140).setInterpolator(Inicio.ACELERA).withLayer()
+        Fluent.parar(col);
+        col.animate().translationX(p.dp(120)).alpha(0f).setDuration(Fluent.RAPIDO).setInterpolator(Inicio.ACELERA).withLayer()
                 .withEndAction(() -> { if (panel != v) v.setVisibility(View.INVISIBLE); });   // queda puesta para la próxima vez
     }
 
@@ -346,7 +401,7 @@ class Borde {
         t.setGravity(Gravity.CENTER);
         t.setPadding(p.dp(2), p.dp(2), p.dp(2), 0);
         b.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x26FFFFFF), null, p.fondo(Color.WHITE, 0, 18)));
+        b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x26FFFFFF), null, p.fondo(Color.WHITE, 0, Fluent.CONTROL)));
         return b;
     }
 
@@ -373,7 +428,7 @@ class Borde {
         try { wm.addView(raiz, pantallaCompleta("SurfaceDual edge editor")); editor = raiz; } catch (RuntimeException e) { return; }
         raiz.requestFocus();
         raiz.setAlpha(0f);
-        raiz.animate().alpha(1f).setDuration(167).setInterpolator(Inicio.DESACELERA).withLayer();
+        raiz.animate().alpha(1f).setDuration(Fluent.RAPIDO).setInterpolator(Inicio.DESACELERA).withLayer();
     }
 
     void rehacerEditor() {
@@ -392,7 +447,7 @@ class Borde {
         LinearLayout cab = p.fila();
         LinearLayout titulos = new LinearLayout(ctx);
         titulos.setOrientation(LinearLayout.VERTICAL);
-        titulos.addView(p.texto(Idioma.t("Aplic.", "Apps"), 24, true, Inicio.ACENTO));
+        titulos.addView(p.texto(Idioma.t("Aplic.", "Apps"), 24, true, Tema.acento));
         titulos.addView(p.texto(elegidas.size() + Idioma.t(" añadida(s) · toca o arrastra para añadir", " added · tap or drag to add"), 13, false, Inicio.TEXTO2));
         cab.addView(titulos, p.peso());
         TextView listo = p.pastilla(Idioma.t("Listo", "Done"));
@@ -439,14 +494,14 @@ class Borde {
             col.addView(c);
         }
         View hueco = new View(ctx);   // "hueco para añadir", como la foto
-        hueco.setBackground(p.fondo(0, 0x66FFFFFF, 18));
+        hueco.setBackground(p.fondo(0, 0x66FFFFFF, Fluent.CONTROL));
         LinearLayout.LayoutParams lh = new LinearLayout.LayoutParams(p.dp(64), p.dp(64));
         lh.topMargin = p.dp(8);
         col.addView(hueco, lh);
         ScrollView sv = new ScrollView(ctx);
         sv.setVerticalScrollBarEnabled(false);
         sv.addView(col);
-        sv.setBackground(new Vidrio.Placa(sv, p.dp(28), 0xCC1C1C21));
+        sv.setBackground(new Vidrio.Placa(sv, p.dp(Fluent.CONTENEDOR), 0xCC1C1C21));
         sv.setClipToOutline(true);
         sv.setOnDragListener((v, e) -> {
             if (!(e.getLocalState() instanceof String)) return false;
@@ -484,7 +539,7 @@ class Borde {
         View v = editor;
         if (v == null) return;
         editor = null;
-        v.animate().alpha(0f).setDuration(140).setInterpolator(Inicio.ACELERA).withLayer()
+        v.animate().alpha(0f).setDuration(Fluent.RAPIDO).setInterpolator(Inicio.ACELERA).withLayer()
                 .withEndAction(() -> { try { wm.removeViewImmediate(v); } catch (IllegalArgumentException ignored) { } });
     }
 
