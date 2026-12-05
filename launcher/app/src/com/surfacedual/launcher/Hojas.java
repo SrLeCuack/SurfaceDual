@@ -5,6 +5,8 @@ import android.app.UiModeManager;
 import android.app.WallpaperColors;
 import android.app.WallpaperManager;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -25,7 +27,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -241,6 +246,12 @@ final class Hojas {
         g2.addView(paleta);
         LinearLayout g3 = grupo(ini, c);
         g3.addView(interruptorFila(ini, Idioma.t("Atenuar el fondo de pantalla con el modo oscuro", "Dim wallpaper with dark theme"), null, "atenuar", true, ini::atenuar));
+        g3.addView(interruptorFila(ini, Idioma.t("Usar el fondo de Windows", "Use the Windows wallpaper"), Idioma.t("Inicio y bloqueo cambian cuando cambia el de Windows", "Home and lock screen follow Windows"),
+            "fondo_windows", true, () -> {
+                if (!ini.prefs.getBoolean("fondo_windows", true)) return;
+                ini.prefs.edit().remove("fondo_sha").remove("fondo_ids").apply();   // vuelve a seguirlo: se pide de nuevo, aunque fuera el mismo
+                new Thread(() -> pedirFondo(ini.getApplicationContext())).start();
+            }));
         ini.abrirHoja(Idioma.t("Fondo de pantalla y estilo", "Wallpaper & style"), c, true);
     }
 
@@ -390,6 +401,141 @@ final class Hojas {
 
     interface Fuente { InputStream abrir() throws Exception; }
 
+    /** Pone el fondo y rehace el vidrio con la misma imagen, sin leer el fondo del sistema. Hilo de trabajo. */
+    static void poner(Context c, Fuente f, int donde) throws Exception {
+        try (InputStream in = f.abrir()) { WallpaperManager.getInstance(c).setStream(in, null, true, donde); }
+        if ((donde & WallpaperManager.FLAG_SYSTEM) != 0) vidrio(c, f);
+    }
+    static void vidrio(Context c, Fuente f) throws Exception {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inSampleSize = 4;
+        Bitmap b;
+        try (InputStream in = f.abrir()) { b = BitmapFactory.decodeStream(in, null, o); }
+        if (b != null) Vidrio.calcular(c, b);
+    }
+
+    // ---------- fondo de Windows (F7/plan/escritorio_112_tandaFG.md) ----------
+    // Al conectar, el launcher pide "fondo <sha16 que tiene|->" y el Visor manda el de Windows en trozos "fondo <sha16> <i>/<n> <base64>" (solo de la
+    // puerta de enlace: AWindows.deWindows). Completo y comprobado (SHA, JPEG, medidas) va a inicio y bloqueo. Si el usuario pone otro fondo en Android
+    // (cambian los getWallpaperId desde la última vez), se deja de seguir el de Windows. Ni la imagen ni nada de ella va a registros.
+    static final Llegada llegada = new Llegada();
+    static File fondoPendiente; static boolean fondoEnCola;   // un solo fondo esperando a ponerse y una sola tarea en Vidrio.hilo (con Hojas.class)
+    static final Object IDS = new Object();   // comprobar ids y poner+guardar ids, sin mezclarse: si no, el fondo que pone el launcher pasaría por elegido
+
+    /** ¿Se sigue el fondo de Windows? Si el usuario cambió el fondo desde la última vez que se puso, ya no (y se apaga). */
+    static boolean siguiendo(Context c, SharedPreferences p) {
+        synchronized (IDS) { return siguiendoSinCerrojo(c, p); }
+    }
+    private static boolean siguiendoSinCerrojo(Context c, SharedPreferences p) {
+        if (!p.contains("fondo_windows")) {   // primera vez (p. ej. desde la 1.1.1): no pisar un fondo ya elegido
+            Boolean propio = fondoPropio(c);
+            if (propio == null) return false;   // sin poder mirarlo: ni se sigue ni se decide; se vuelve a mirar en la próxima conexión
+            p.edit().putBoolean("fondo_windows", !propio).apply();
+        }
+        if (!p.getBoolean("fondo_windows", true)) return false;
+        if (!p.contains("fondo_ids") || p.getString("fondo_ids", "").equals(ids(c))) return true;
+        p.edit().putBoolean("fondo_windows", false).apply();
+        return false;
+    }
+    /** ¿Hay un fondo elegido (animado, o archivo propio en inicio o bloqueo)? El de fábrica no tiene archivo. null: no se pudo mirar.
+     *  shortcut: un fondo de Windows ya puesto y los datos del launcher borrados cuentan como elegido (se vuelve a encender a mano). */
+    static Boolean fondoPropio(Context c) {
+        WallpaperManager wm = WallpaperManager.getInstance(c);
+        try {
+            for (int f : new int[] {WallpaperManager.FLAG_SYSTEM, WallpaperManager.FLAG_LOCK}) {
+                if (wm.getWallpaperInfo(f) != null) return true;   // animado (API 34)
+                try (android.os.ParcelFileDescriptor d = wm.getWallpaperFile(f)) { if (d != null) return true; }
+            }
+            return false;
+        } catch (Exception e) { return null; }
+    }
+    static String ids(Context c) {
+        WallpaperManager wm = WallpaperManager.getInstance(c);
+        return wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM) + "," + wm.getWallpaperId(WallpaperManager.FLAG_LOCK);
+    }
+
+    /** Al conectar el Visor o al volver a encender la fila: pide el fondo diciendo cuál se tiene. Nunca en el hilo principal. */
+    static void pedirFondo(Context c) {
+        SharedPreferences p = c.getSharedPreferences("inicio", Context.MODE_PRIVATE);
+        if (siguiendo(c, p)) AWindows.alVisor("fondo " + p.getString("fondo_sha", "-"));
+    }
+
+    /** Un trozo del Visor (hilo de AWindows; dos conexiones a la vez solo un instante, de ahí synchronized). */
+    static synchronized void fondoDelVisor(Context c, String l) {
+        SharedPreferences p = c.getSharedPreferences("inicio", Context.MODE_PRIVATE);
+        File tmp = new File(c.getFilesDir(), "fondo.tmp");
+        if (!p.getBoolean("fondo_windows", true)) {   // ya no se sigue: lo a medias fuera y, al empezar un envío, que el Visor deje de mandar
+            llegada.cerrar(); tmp.delete();
+            if (l.matches("fondo [0-9a-f]{16} 0/.*")) AWindows.alVisor("fondo no");
+            return;
+        }
+        int r = llegada.trozo(tmp, l);
+        if (r < 0) tmp.delete();
+        if (r != 1) return;
+        String sha = llegada.sha;
+        File listo = new File(c.getFilesDir(), "fondo-" + sha + ".jpg");   // uno por envío: el siguiente no pisa el que se está poniendo
+        if (sha.equals(p.getString("fondo_sha", "")) || !tmp.renameTo(listo)) { tmp.delete(); return; }   // el mismo de antes
+        if (fondoPendiente != null && !fondoPendiente.equals(listo)) fondoPendiente.delete();   // aún sin poner: solo cuenta el último
+        fondoPendiente = listo;
+        if (fondoEnCola) return;
+        fondoEnCola = true;
+        Context app = c.getApplicationContext();
+        Vidrio.hilo.execute(() -> ponerPendiente(app, p));
+    }
+
+    /** Pone el último fondo de Windows completo (Vidrio.hilo): comprueba que se sigue y las medidas, y borra su archivo. */
+    static void ponerPendiente(Context app, SharedPreferences p) {
+        File f;
+        synchronized (Hojas.class) { f = fondoPendiente; fondoPendiente = null; fondoEnCola = false; }
+        if (f == null) return;
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getPath(), o);
+            if (!"image/jpeg".equals(o.outMimeType) || o.outWidth < 1 || o.outHeight < 1 || o.outWidth > 8192 || o.outHeight > 8192 || (long) o.outWidth * o.outHeight > 40_000_000L) return;
+            synchronized (IDS) {
+                if (!siguiendoSinCerrojo(app, p)) return;
+                try (InputStream in = new FileInputStream(f)) { WallpaperManager.getInstance(app).setStream(in, null, true, WallpaperManager.FLAG_SYSTEM | WallpaperManager.FLAG_LOCK); }
+                p.edit().putString("fondo_sha", f.getName().substring(6, 22)).putString("fondo_ids", ids(app)).apply();   // "fondo-<sha16>.jpg"
+            }
+            vidrio(app, () -> new FileInputStream(f));
+        } catch (Exception e) {
+        } finally { f.delete(); }
+    }
+
+    /** Une los trozos en orden en un archivo; con un hueco, otro sha, más de 4 MB, base64 malo o SHA que no cuadra, lo descarta todo. Sin Android: autoprueba en launcher/pruebas/PruebaLlegada.java. */
+    static final class Llegada {
+        static final java.util.regex.Pattern TROZO = java.util.regex.Pattern.compile("fondo ([0-9a-f]{16}) (\\d{1,3})/(\\d{1,3}) ([A-Za-z0-9+/]{2,32768}={0,2})");   // el último trozo puede ser "xx==" (el decodificador valida el relleno)
+        static final long TOPE = 4 << 20;
+        String sha; int sig, n; long bytes; FileOutputStream out; MessageDigest md;
+
+        /** 1 = completo y con su SHA (en f, cerrado); 0 = sigue; -1 = no vale y se descartó lo que había. */
+        int trozo(File f, String l) {
+            try {
+                java.util.regex.Matcher m = TROZO.matcher(l);
+                if (!m.matches()) throw new IOException();
+                int i = Integer.parseInt(m.group(2)), total = Integer.parseInt(m.group(3));
+                if (i == 0) {
+                    cerrar();
+                    if (total < 1 || total > 200) throw new IOException();
+                    sha = m.group(1); n = total; sig = 0; bytes = 0; md = MessageDigest.getInstance("SHA-256"); out = new FileOutputStream(f);
+                }
+                if (out == null || !m.group(1).equals(sha) || i != sig || total != n) throw new IOException();
+                byte[] b = java.util.Base64.getDecoder().decode(m.group(4));
+                if ((bytes += b.length) > TOPE) throw new IOException();
+                out.write(b); md.update(b);
+                if (++sig < n) return 0;
+                cerrar();
+                byte[] d = md.digest(); StringBuilder h = new StringBuilder();
+                for (int k = 0; k < 8; k++) h.append(String.format("%02x", d[k]));
+                if (h.toString().equals(sha)) return 1;
+            } catch (Exception e) { cerrar(); }
+            sha = null;
+            return -1;
+        }
+        void cerrar() { if (out != null) try { out.close(); } catch (IOException e) { } out = null; }
+    }
+
     static void imagenElegida(Inicio ini, int res, Intent datos) {
         Uri u = datos == null ? null : datos.getData();
         if (res == Activity.RESULT_OK && u != null) aplicar(ini, () -> ini.getContentResolver().openInputStream(u));
@@ -401,14 +547,8 @@ final class Hojas {
         int donde = destino;
         Vidrio.hilo.execute(() -> {
             try {
-                try (InputStream in = f.abrir()) { WallpaperManager.getInstance(ini).setStream(in, null, true, donde); }
-                if ((donde & WallpaperManager.FLAG_SYSTEM) != 0) {
-                    BitmapFactory.Options o = new BitmapFactory.Options();
-                    o.inSampleSize = 4;
-                    Bitmap b;
-                    try (InputStream in = f.abrir()) { b = BitmapFactory.decodeStream(in, null, o); }
-                    if (b != null) Vidrio.calcular(ini.getApplicationContext(), b);
-                }
+                poner(ini.getApplicationContext(), f, donde);
+                ini.prefs.edit().putBoolean("fondo_windows", false).apply();   // el usuario eligió uno: deja de seguir el de Windows
                 Vidrio.principal.post(() -> { ini.cerrarHoja(); Toast.makeText(ini, Idioma.t("Fondo de pantalla cambiado", "Wallpaper changed"), Toast.LENGTH_SHORT).show(); });
             } catch (Exception e) {
                 Vidrio.principal.post(() -> Toast.makeText(ini, Idioma.t("No se pudo poner ese fondo", "Couldn't set that wallpaper"), Toast.LENGTH_SHORT).show());

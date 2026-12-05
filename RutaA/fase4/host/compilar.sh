@@ -9,7 +9,7 @@ cd "$(dirname "$0")"; F='C:\Windows\Microsoft.NET\FrameworkArm64\v4.0.30319'; W=
   -r:"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationClient\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationClient.dll" -r:"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationTypes\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationTypes.dll" \
   -r:"$F\System.Runtime.dll" -r:"$F\System.Runtime.WindowsRuntime.dll" -r:"$F\System.Runtime.InteropServices.WindowsRuntime.dll" \
   -r:"$W\Windows.winmd" -nowarn:CS0649 \
-  -out:"${1:-VisorVM.exe}" VisorVM.cs Enlace.cs Avisos.cs Teclas.cs Trackpad.cs "${@:2}"
+  -out:"${1:-VisorVM.exe}" VisorVM.cs Enlace.cs Avisos.cs Teclas.cs Trackpad.cs Fondo.cs "${@:2}"
 # Audio (consola, sin VisorVM.cs que ya trae HvEndPoint): el mismo csc con -target:exe -main:HvAudio -out:HvAudio.exe HvAudio.cs HvPuente.cs
 #   y solo -r: mscorlib, System y System.Core.
 # Sensores: como la cámara con -main:HvSensores -out:HvSensores.exe HvSensores.cs HvPuente.cs.

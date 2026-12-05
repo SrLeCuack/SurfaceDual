@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Management;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -742,7 +743,8 @@ static class ControlesCompartidos
                     {
                         var c = new TcpClient();
                         try { if (!c.ConnectAsync(ip, 4449).Wait(1000)) throw new TimeoutException(); }   // un SYN sin respuesta colgaba ~21 s
-                        catch { c.Close(); throw; }   // también si se rechaza antes de 1 s (AggregateException): sin fuga por reintento
+                        catch { c.Close(); if (ip == VisorVM.ipBuena) VisorVM.ipBuena = null; throw; }   // también si se rechaza antes de 1 s (AggregateException): sin fuga por reintento
+                        VisorVM.ipBuena = ip;   // la buena entre varias IP con la MAC de la VM (F7/plan/ip_vm_duplicada.md)
                         c.SendTimeout = 500; c.NoDelay = true;   // la rueda va en líneas cortas: Nagle la daría a tirones
                         lock (cerrojo) { if (cliente != null) cliente.Close(); cliente = c; ultimo.Clear(); pendientes.Clear(); }
                         Republicar();
@@ -1006,6 +1008,26 @@ static class ControlesCompartidos
 
     // Órdenes de ventana (modo escritorio): en orden, hasta 4 sin enviar (el agente separa por ';'). shortcut: con 4 sin enviar (enlace atascado) la nueva se descarta.
     internal static string SumarVentana(string pendiente, string valor) { return pendiente == null ? valor : pendiente.Split(';').Length >= 4 ? pendiente : pendiente + ";" + valor; }
+
+    // Ratón real (F7/plan/escritorio_112_tandaFG.md): "raton a;b;..." en orden. Un movimiento sustituye al del mismo tipo que quedó al final sin enviar;
+    // con 32 sin enviar (enlace atascado) lo nuevo se descarta, salvo un final (soltar o "fuera"): entonces quedan solo los finales, el último de cada
+    // tipo (nunca un botón ni un hover pegado en Android, y la línea no crece).
+    internal static string SumarRaton(string pendiente, string valor)
+    {
+        if (pendiente == null) return valor;
+        int i = pendiente.LastIndexOf(';') + 1; string m = Movimiento(valor);
+        if (m != null && m == Movimiento(pendiente.Substring(i))) return pendiente.Substring(0, i) + valor;
+        if (pendiente.Split(';').Length < 32) return pendiente + ";" + valor;
+        if (!Final(valor)) return pendiente;
+        return string.Join(";", pendiente.Split(';').Where(Final).GroupBy(v => v.Split(',')[0]).Select(g => g.Last()).Concat(new[] { valor }));
+    }
+    static bool Final(string v) { return v == "fuera" || v.StartsWith("der,") && v.EndsWith(",0") || v.StartsWith("izq,") && v.EndsWith(",2"); }
+    static string Movimiento(string v) { return v.StartsWith("sobre,") ? "sobre" : v.StartsWith("izq,") && v.EndsWith(",1") ? "izq" : null; }
+    internal static void Raton(string valor)
+    {
+        lock (cerrojo) { if (cliente == null) return; pendientes["raton"] = SumarRaton((string)pendientes["raton"], valor); }   // sin dedup: dos clics iguales son dos clics
+        hayPendientes.Set();
+    }
     // Último "1|0" pedido (con cerrojo): se guarda hasta que el escritor escribe en el socket de la conexión vigente ese mismo pedido (misma generación); si la conexión cae antes (cola
     // borrada, Visor oculto, escritura fallida) sale otra vez al reconectar (quitar el teclado con la VM en pausa). El último gana.
     static string escritorioPedido; static int escritorioGen;   // la generación cambia con cada pedido: solo se suelta el que se escribió

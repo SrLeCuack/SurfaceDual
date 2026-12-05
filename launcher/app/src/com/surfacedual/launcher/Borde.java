@@ -220,6 +220,7 @@ class Borde {
             return true;
         }
         if (lp.alpha < 1f) v.setAlpha(1f);   // en ventana el alfa lo pone la ventana
+        Barra.sinOcultar(lp);   // asa y línea visibles con Ajustes de Android delante, como la barra
         try { wm.addView(v, lp); return true; } catch (RuntimeException e) { return false; }
     }
 
@@ -371,6 +372,7 @@ class Borde {
         lp.setFitInsetsTypes(0);
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         lp.setTitle(titulo);
+        Barra.sinOcultar(lp);   // el panel de la asa y su editor, también sobre Ajustes
         return lp;
     }
 

@@ -11,6 +11,7 @@ import android.content.Intent;
  * Prueba desde adb: --es tareas "39:com.android.settings,34:com.android.vending" sustituye la lista del agente.
  * Modo escritorio (agente, §4 de modo_escritorio_diseno.md): --es escritorio on|off pone o quita la barra de tareas; en
  * tareas, ":1" tras el paquete marca la enfocada ("39:com.android.settings:1,34:com.android.vending").
+ * Diseños de acoplamiento (agente, Snap.java): --es snap "mostrar,<taskId>[,clic]" | "mover,x,y" | "soltar,x,y" | "ocultar".
  */
 public class OrdenPanel extends BroadcastReceiver {
     static final String VENTANA_APPS = "com.surfacedual.launcher.VENTANA_APPS";   // ventana de apps; la misma orden otra vez la cierra
@@ -28,6 +29,8 @@ public class OrdenPanel extends BroadcastReceiver {
         }
         String escritorio = i.getStringExtra("escritorio");
         if (escritorio != null && escritorio.matches("on|off")) { Barra.anuncios++; Barra.modo(c, escritorio.equals("on")); }
+        String snap = i.getStringExtra("snap");
+        if (snap != null && snap.matches("mostrar,[0-9]{1,9}(,clic)?|(mover|soltar),[0-9]{1,5},[0-9]{1,5}|ocultar")) Snap.orden(c, snap);
         String lectura = i.getStringExtra("lectura");   // modo lectura por adb (medición): --es lectura on|off, el mismo camino que el botón
         if (lectura != null && lectura.matches("on|off")) Inicio.peticionAgente(c, "lectura " + lectura, null, null);
         String continuar = i.getStringExtra("continuar");   // "Continuar aqui": URL que Windows tenia abierto (el agente ya lo validó)

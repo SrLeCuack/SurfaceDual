@@ -104,6 +104,7 @@ class VisorVM : Form
             var al = escribirLauncher; if (al == null) return;
             try { string t = LineaTema(); if (t != ultimaTema) { al(t); ultimaTema = t; } } catch (Exception) { }   // hilo de SystemEvents: nada puede escapar
         };
+        Fondo.Iniciar();   // el fondo de Windows, al launcher que lo pida (Fondo.cs)
         Microsoft.Win32.SystemEvents.SessionSwitch += (s, e) =>
         {
             // Desbloqueo con Android ya oculto (teclado puesto en la pantalla de bloqueo): sin esto "bloqueado" quedaba en true y,
@@ -173,6 +174,7 @@ class VisorVM : Form
     void EnviarToque(uint tipo, int dedo, Point c, int tecla = -1, uint presion = 0)
     {
         Tocado();
+        if (tipo == 0 && tecla < 0 && sobreRaton) { sobreRaton = false; ControlesCompartidos.Raton("fuera"); }   // un toque no borra el hover inyectado (sonda S9): quedaría pegado
         var d = Destino();
         if (tecla < 0 && (d.Width <= 0 || d.Height <= 0 || ancho <= 0)) return;
         if (tecla < 0 && tipo <= 2)   // un toque que empieza en las bandas negras (monitor 16:9) no debe pulsar el borde de Android: se ignora hasta soltar
@@ -222,6 +224,14 @@ class VisorVM : Form
         ok = ok && EscalaPellizco(0) == null && EscalaPellizco(-120) == null && EscalaPellizco(-160) == null && EscalaPellizco(-250) == "0.697" && EscalaPellizco(-480) == "0.500" && EscalaPellizco(480) == null && EscalaPellizco(-100000) == "0.001";
         ok = ok && ControlesCompartidos.SumarVentana(null, "cerrar") == "cerrar" && ControlesCompartidos.SumarVentana("cerrar", "cerrar") == "cerrar;cerrar"
             && ControlesCompartidos.SumarVentana("izq;der;max", "abajo") == "izq;der;max;abajo" && ControlesCompartidos.SumarVentana("izq;der;max;abajo", "cerrar") == "izq;der;max;abajo";
+        // Ratón: los movimientos del mismo tipo al final se funden; clics en orden; lleno (32), solo entra un soltar, y lo sustituye todo.
+        string r32 = string.Join(";", System.Linq.Enumerable.Repeat("der,1,1,1;der,1,1,0", 16));
+        ok = ok && ControlesCompartidos.SumarRaton(null, "sobre,1,2") == "sobre,1,2" && ControlesCompartidos.SumarRaton("sobre,1,2", "sobre,3,4") == "sobre,3,4"
+            && ControlesCompartidos.SumarRaton("izq,1,1,0;izq,2,2,1", "izq,3,3,1") == "izq,1,1,0;izq,3,3,1" && ControlesCompartidos.SumarRaton("izq,3,3,1", "izq,3,3,2") == "izq,3,3,1;izq,3,3,2"
+            && ControlesCompartidos.SumarRaton("sobre,1,2", "izq,1,2,1") == "sobre,1,2;izq,1,2,1" && ControlesCompartidos.SumarRaton("der,1,1,1", "der,1,1,0") == "der,1,1,1;der,1,1,0"
+            && ControlesCompartidos.SumarRaton("fuera", "sobre,1,1") == "fuera;sobre,1,1" && ControlesCompartidos.SumarRaton(r32, "der,5,5,1") == r32
+            && ControlesCompartidos.SumarRaton(r32, "izq,5,5,2") == "der,1,1,0;izq,5,5,2" && ControlesCompartidos.SumarRaton(r32, "sobre,5,5") == r32
+            && ControlesCompartidos.SumarRaton(r32 + ";izq,1,1,2;fuera", "der,5,5,0") == "der,1,1,0;izq,1,1,2;fuera;der,5,5,0";
         ok = ok && ControlesCompartidos.SumarSelector(null, "mover,1") == "mover,1" && ControlesCompartidos.SumarSelector("mover,1", "mover,2") == "mover,2"
             && ControlesCompartidos.SumarSelector("soltar,2", "empezar,0") == "soltar,2;empezar,0" && ControlesCompartidos.SumarSelector("soltar,2;empezar,0", "mover,1") == "soltar,2;mover,1"
             && ControlesCompartidos.SumarSelector("soltar,2;cancelar,-1", "empezar,0") == "cancelar,-1;empezar,0";
@@ -789,6 +799,7 @@ class VisorVM : Form
     {
         foreach (int k in teclasAbajo) EnviarToque(3u, k, Point.Empty, 0);
         teclasAbajo.Clear();
+        Raton(MouseButtons.Right, 2, FueraRaton); Raton(MouseButtons.Left, 2, FueraRaton); Raton(MouseButtons.None, 1, FueraRaton);   // su "arriba" ya no llegaría aquí
         tabVuelta = teclas.TabPulsado;   // Win+Tab a Windows: la repetición de ese Tab no debe traer de vuelta a Android
         if (teclas.Olvidar()) ControlesCompartidos.Enviar("selector", "cancelar,0");   // sin el "arriba" de Alt, la tira de Alt+Tab no se cerraría
         if (diferido != null) diferido.Stop();   // el 120 Hz pendiente de OnActivated ya no corresponde
@@ -925,7 +936,7 @@ class VisorVM : Form
             }
             bool izq = rx >= 0 && rx <= 24 && ry >= 0 && ry <= 24, der = rx >= d.Width - 24 && rx <= d.Width && ry >= 0 && ry <= 24;
             if (dedos.Count == 0 && dedoEsquina == -1 && (izq || der)) { dedoEsquina = id; inicioEsquina = p; esquinaIzq = izq; return true; }
-            bool arriba = ry >= 0 && ry <= 24, abajo = ry >= d.Height - 48 && ry <= d.Height;   // abajo, 48 px: la línea es más grande (E13)
+            bool arriba = ry >= 0 && ry <= 24, abajo = !ControlesCompartidos.Escritorio && ry >= d.Height - 48 && ry <= d.Height;   // abajo, 48 px: la línea es más grande (E13); en modo escritorio esa franja es de la barra (punto 10)
             if (dedos.Count == 0 && dedoTiron == -1 && (arriba || abajo))
             {
                 dedoTiron = id; inicioTiron = ultimoTiron = anclaTiron = p; tironArriba = arriba; movTiron = tInicioTiron = Environment.TickCount; lineaAvisada = false;
@@ -1053,9 +1064,43 @@ class VisorVM : Form
     }
 
     // Ratón (sin pantalla táctil): botón izquierdo = un dedo en la ranura 9.
-    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) EnviarToque(0, 9, e.Location); base.OnMouseDown(e); }
-    protected override void OnMouseMove(MouseEventArgs e) { if (e.Button == MouseButtons.Left) EnviarToque(1, 9, e.Location); base.OnMouseMove(e); }
-    protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Left) EnviarToque(2, 9, e.Location); base.OnMouseUp(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) EnviarToque(0, 9, e.Location); Raton(e.Button, 0, e.Location); base.OnMouseDown(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { if (e.Button == MouseButtons.Left) EnviarToque(1, 9, e.Location); Raton(e.Button, 1, e.Location); base.OnMouseMove(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Left) EnviarToque(2, 9, e.Location); Raton(e.Button, 2, e.Location); base.OnMouseUp(e); }
+    protected override void OnMouseLeave(EventArgs e) { Raton(MouseButtons.None, 1, FueraRaton); base.OnMouseLeave(e); }
+
+    // Ratón real hacia Android (F7/plan/escritorio_112_tandaFG.md): además del toque de siempre, al agente (4449) "raton der,x,y,1|0" siempre y, en modo
+    // escritorio, "raton izq,x,y,0|1|2", "raton sobre,x,y" (sin botones, 30 por segundo como mucho y solo si cambió) y "raton fuera". Píxeles de Android
+    // girado, como la rueda: el agente los inyecta como SOURCE_MOUSE.
+    static readonly Point FueraRaton = new Point(-1, -1);   // fuera de cualquier Destino: suelta lo pulsado en el último punto y manda "fuera"
+    bool derRaton, izqRaton, sobreRaton; int tSobre; Point puntoRaton;   // tSobre: último movimiento enviado (paso por encima o arrastre)
+    void Raton(MouseButtons b, int fase, Point c)   // fase: 0 pulsar, 1 mover, 2 soltar
+    {
+        // movimientos: nada que hacer (fuera del modo, sin arrastre) o antes de 33 ms, sin calcular el punto (hasta 1000 por segundo)
+        if (fase == 1 && c != FueraRaton && (b == MouseButtons.Left ? !izqRaton : b == MouseButtons.None ? !ControlesCompartidos.Escritorio && !sobreRaton : true)) return;
+        if (fase == 1 && c != FueraRaton && Environment.TickCount - tSobre < 33) return;
+        Point a; bool dentro = PuntoAndroid(c, Destino(), ancho, alto, out a);
+        if (b == MouseButtons.Right)
+        {
+            if (fase == 1 || (fase == 0 ? !dentro || derRaton : !derRaton)) return;   // se suelta solo lo que se pulsó, esté donde esté
+            derRaton = fase == 0; if (dentro) puntoRaton = a;
+            ControlesCompartidos.Raton("der," + puntoRaton.X + "," + puntoRaton.Y + "," + (derRaton ? 1 : 0));
+        }
+        else if (b == MouseButtons.Left)
+        {
+            if (fase == 0 ? !dentro || !ControlesCompartidos.Escritorio : !izqRaton) return;   // el arrastre empezado sigue aunque cambie el modo
+            izqRaton = fase != 2; if (dentro) puntoRaton = a; tSobre = Environment.TickCount;
+            ControlesCompartidos.Raton("izq," + puntoRaton.X + "," + puntoRaton.Y + "," + fase);
+        }
+        else if (b == MouseButtons.None)
+        {
+            if (!dentro || !ControlesCompartidos.Escritorio) { if (sobreRaton) { sobreRaton = false; ControlesCompartidos.Raton("fuera"); } return; }
+            // shortcut: el último movimiento antes de pararse puede quedarse sin enviar si cae en los 33 ms (unos px); si el hover de Android falla en bordes, un temporizador.
+            if (sobreRaton && a == puntoRaton) return;
+            sobreRaton = true; tSobre = Environment.TickCount; puntoRaton = a;
+            ControlesCompartidos.Raton("sobre," + a.X + "," + a.Y);
+        }
+    }
 
     // Al volver a Android (tres dedos, Alt+Tab, Mostrar) o tras pasar a 120 Hz, Windows pide repintar y Android solo manda
     // cuadros cuando algo cambia: sin esto la ventana quedaba negra. Si DXGI falla en pleno cambio de modo, el próximo cuadro repinta.
@@ -1509,8 +1554,9 @@ class VisorVM : Form
                     using (var c = new TcpClient())
                     {
                         // 3 s de tope: contra la VM en pausa el intento se quedaba ~21 s y la ventana de avisos se iba esperando.
-                        if (!c.ConnectAsync(ip, 4445).Wait(3000)) throw new TimeoutException();
-                        launcher = c;
+                        try { if (!c.ConnectAsync(ip, 4445).Wait(3000)) throw new TimeoutException(); }
+                        catch { if (ip == ipBuena) ipBuena = null; throw; }   // también rechazada: no se queda pegado a una IP vieja (revisión Codex)
+                        launcher = c; ipBuena = ip;
                         // Keepalive de 2 s + 1 s: tras rearmar o reiniciar la VM el Android muerto no manda RST y ReadLine
                         // esperaba para siempre (el launcher nuevo no tenía visor: "No se pudo avisar a Windows", 17/11).
                         var ka = new byte[12];
@@ -1521,8 +1567,10 @@ class VisorVM : Form
                         Avisos.Conectado(escribir);
                         // La cortina escribe una línea por movimiento desde el hilo de la ventana: sin Nagle y sin quedarse esperando.
                         c.NoDelay = true; c.SendTimeout = 100; escribirLauncher = escribir;
+                        Fondo.Conectado(escribir, ReconectarLauncher);
                         MusicaCompartida.Escribir = escribir; MusicaCompartida.Pedir();   // la música de Android, a los controles de Windows
                         try { ultimaTema = LineaTema(); escribir(ultimaTema); } catch (Exception) { }   // tema, acento y movimiento de Windows para el launcher
+                        try { escribir(LineaUsuario()); } catch (Exception) { }   // nombre y foto de la cuenta, para el pie del menú de apps (como Inicio)
                         // Líneas con tope de 96 KB antes de interpretarlas (vienen de Android; la carátula de "media" ocupa hasta
                         // ~64 KB): la que se pasa se descarta entera.
                         var l = new System.Text.StringBuilder(); var buf = new byte[4096]; bool larga = false; int n;
@@ -1534,7 +1582,7 @@ class VisorVM : Form
                     }
             }
             catch { }
-            escribirLauncher = null;
+            escribirLauncher = null; Fondo.Conectado(null, null);
             MusicaCompartida.Escribir = null; MusicaCompartida.Quitar();   // sin launcher no hay quien obedezca los botones
             launcher = null;
             // Launcher aún sin arrancar o reiniciado: reintento a los 5 s. Con Android oculto (en pausa) no hay a quién
@@ -1563,6 +1611,27 @@ class VisorVM : Form
         catch (Exception) { }
         return string.Format("tema {0} {1:X2}{2:X2}{3:X2} {4}", claro ? "claro" : "oscuro", r, g, b, AnimacionesWindows() ? 1 : 0);
     }
+    // "usuario <nombre UTF-8 en hex> [<foto de 96 px en base64>]": los de la pantalla de inicio de sesión si son de esta cuenta (si no, el
+    // nombre de usuario). Datos personales: solo van al launcher de la VM por 4445; nunca a registros (Paneles.usuarioDelVisor).
+    static string LineaUsuario()
+    {
+        const string logon = @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI";
+        string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+        string nombre = sid.Equals(Microsoft.Win32.Registry.GetValue(logon, "LastLoggedOnUserSID", null) as string, StringComparison.OrdinalIgnoreCase)
+            ? Microsoft.Win32.Registry.GetValue(logon, "LastLoggedOnDisplayName", null) as string : null;
+        if (string.IsNullOrWhiteSpace(nombre)) nombre = Environment.UserName;
+        if (nombre.Length > 40) nombre = nombre.Substring(0, char.IsHighSurrogate(nombre[39]) ? 39 : 40);   // <= 120 bytes en UTF-8 sin partir caracteres (el launcher acepta 128)
+        byte[] n = System.Text.Encoding.UTF8.GetBytes(nombre);
+        string linea = "usuario " + BitConverter.ToString(n).Replace("-", "");
+        try
+        {
+            string f = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\" + sid, "Image96", null) as string;
+            byte[] b = f != null && System.IO.File.Exists(f) ? System.IO.File.ReadAllBytes(f) : null;
+            if (b != null && b.Length <= 8192) linea += " " + Convert.ToBase64String(b);   // hasta 10 924 caracteres: tope 11 000 en el launcher
+        }
+        catch (Exception) { }   // sin foto: el launcher pone el icono de persona
+        return linea;
+    }
     volatile TcpClient launcher;
     volatile Action<string> escribirLauncher;   // línea al launcher por 4445 (null sin conexión)
     readonly AutoResetEvent reconectarLauncher = new AutoResetEvent(false);
@@ -1575,6 +1644,7 @@ class VisorVM : Form
         else if (l == "apagar") BeginInvoke((Action)Apagar);   // botón Apagar del launcher
         else if (l.StartsWith("media ")) MusicaCompartida.Linea(l);   // música de Android (Enlace.cs)
         else if (l.StartsWith("wifi ")) WifiWindows.Linea(l, escribirLauncher);   // redes de Windows para el botón Wi-Fi (Enlace.cs)
+        else if (l.StartsWith("fondo ")) Fondo.Pedido(l);   // el launcher quiere el fondo de Windows (Fondo.cs)
         else Avisos.Linea(l);   // "avisos on|off", "alarma <ms>", "aviso ..." (Avisos.cs)
     }
 
@@ -1594,6 +1664,7 @@ class VisorVM : Form
         }
         int n = 0; GetIpNetTable(IntPtr.Zero, ref n, false);
         IntPtr t = Marshal.AllocHGlobal(n);
+        var ips = new System.Collections.Generic.List<string>();
         try
         {
             if (GetIpNetTable(t, ref n, false) != 0) return null;
@@ -1603,12 +1674,21 @@ class VisorVM : Form
                 if (Marshal.ReadInt32(f, 4) != 6 || Marshal.ReadInt32(f, 20) == 2) continue;   // 2 = MIB_IPNET_TYPE_INVALID
                 var b = new byte[6]; Marshal.Copy(f + 8, b, 0, 6);
                 if (string.Equals(BitConverter.ToString(b).Replace("-", ""), mac, StringComparison.OrdinalIgnoreCase))
-                    return new IPAddress((uint)Marshal.ReadInt32(f, 16)).ToString();
+                    ips.Add(new IPAddress((uint)Marshal.ReadInt32(f, 16)).ToString());
             }
         }
         finally { Marshal.FreeHGlobal(t); }
-        return null;
+        // La VM cambia de IP al reiniciar y el Default Switch deja la vieja como permanente con la misma MAC (4/12):
+        // la que conectó la última vez y, si no está, una distinta en cada intento hasta dar con la buena.
+        if (ips.Count == 0) return null;
+        string ib = ipBuena;
+        if (ib != null && ips.Contains(ib)) return ib;
+        return ips[(int)((uint)intentoIp++ % (uint)ips.Count)];
     }
+    // La marcan al conectar el canal 4445 (HiloLauncher) y el agente 4449 (Enlace) y la borran si falla; el turno es de cada hilo
+    // (cada canal prueba todas las candidatas aunque el otro llame a la vez). Borrar con == no es atómico: a lo sumo se pierde la pista.
+    internal static volatile string ipBuena;
+    [ThreadStatic] static int intentoIp;
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
@@ -1955,6 +2035,7 @@ class VisorVM : Form
         if (args.Length == 1 && args[0] == "--autoprueba-avisos") return Avisos.Autoprueba();
         if (args.Length == 1 && args[0] == "--autoprueba-intercambio") return Intercambio.Autoprueba() | ContinuarAqui.Autoprueba() | Impresion.Autoprueba();
         if (args.Length == 1 && args[0] == "--autoprueba-rueda") return AutopruebaRueda();
+        if (args.Length == 1 && args[0] == "--autoprueba-fondo") return Fondo.Autoprueba();
         if (args.Length == 1 && args[0] == "--autoprueba-cuenta") return Arranque.Autoprueba() | DosDedos.Autoprueba();
         if (args.Length == 1 && args[0] == "--autoprueba-cabecera") return AutopruebaCabecera();
         if (args.Length == 1 && args[0] == "--autoprueba-teclas") return TeclasVisor.Autoprueba() | GestoTrackpad.Autoprueba();

@@ -99,7 +99,7 @@ public class Inicio extends Activity {
     static final int PEDIR_VOZ = 51;
     static final PathInterpolator DESACELERA = Fluent.ENTRADA, ACELERA = Fluent.SALIDA;   // curvas Fluent de Windows 11 (Fluent.java)
 
-    static class App { String pkg, nombre; ComponentName comp; Drawable icono; }
+    static class App { String pkg, nombre; ComponentName comp; Drawable icono; int grupo = Categorias.OTROS; }   // grupo: tarjeta de "Todo" en la ventana de apps
 
     static Typeface normal, semi;   // Selawik (OFL), cargada una sola vez desde assets/fonts
     static Inicio instancia;        // el inicio vivo: Paneles usa su lista de apps, su dock y abrir()
@@ -273,6 +273,7 @@ public class Inicio extends Activity {
         if (instancia == this) instancia = null;
         arriba = false; alojarBorde();   // por si no llegó onTopResumedActivityChanged(false): asa y línea vuelven a su ventana
         if (menuActual != null) menuActual.dismiss();
+        if (dialogoDesinstalar != null) dialogoDesinstalar.dismiss();   // superpuesto: no se cierra solo con la actividad
         WallpaperManager.getInstance(this).removeOnColorsChangedListener(fondoCambio);
         Vidrio.avisar.remove(repintarVidrio);
         discover.cerrar();
@@ -327,6 +328,8 @@ public class Inicio extends Activity {
             a.comp = new ComponentName(a.pkg, r.activityInfo.name);
             a.nombre = r.loadLabel(pm).toString();
             a.icono = iconoUniforme(r.loadIcon(pm).mutate());   // mutate: dos actividades de una app comparten el estado del icono entre hilos
+            ApplicationInfo ai = r.activityInfo.applicationInfo;
+            a.grupo = Categorias.de(a.pkg, ai.category, (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
             return a;
         }).collect(java.util.stream.Collectors.toList());
         apps.clear();
@@ -334,6 +337,15 @@ public class Inicio extends Activity {
         Collator col = Collator.getInstance(new Locale("es"));
         apps.sort((x, y) -> col.compare(x.nombre, y.nombre));
         Log.i("inicio", "apps en " + (SystemClock.uptimeMillis() - t0) + " ms");
+    }
+
+    /** "Anclado" del Inicio de Windows (ventana de apps), aparte de las de la barra: "paquete/actividad" por línea. */
+    List<String> ancladasInicio() { return Anclas.leer(prefs.getString("inicio_ancladas", "")); }
+
+    /** La app de una anclada: la actividad guardada o, si ya no está (o se guardó solo el paquete), la primera del paquete. */
+    App anclada(String comp) {
+        for (App a : apps) if (a.comp.flattenToShortString().equals(comp)) return a;
+        return buscar(Anclas.paquete(comp));
     }
 
     App buscar(String pkg) {
@@ -872,11 +884,15 @@ public class Inicio extends Activity {
     /** Desinstalar sin salir del inicio (E10, 17/11: la pantalla del sistema iba torpe): confirmación propia, el icono se encoge
      *  y el agente quita la app; el inicio se rehace al llegar PACKAGE_REMOVED. Si el agente no puede (app del sistema
      *  actualizada, sin agente), la pantalla del sistema como antes. */
+    AlertDialog dialogoDesinstalar;
+
     void desinstalar(List<App> apps) {
         List<App> l = new ArrayList<>();
         for (App a : apps) if (desinstalable(a)) l.add(a);
         if (l.isEmpty()) return;
-        new AlertDialog.Builder(this)
+        if (Paneles.yo != null) Paneles.yo.cerrar();
+        // Superpuesto (sin token de la actividad): con el contexto de los paneles, como AWindows.dialogo, no retiene el inicio.
+        AlertDialog d = new AlertDialog.Builder(Settings.canDrawOverlays(this) ? Paneles.de(this).ctx : this)
                 .setTitle(l.size() == 1 ? Idioma.t("¿Desinstalar " + l.get(0).nombre + "?", "Uninstall " + l.get(0).nombre + "?") : Idioma.t("¿Desinstalar " + l.size() + " apps?", "Uninstall " + l.size() + " apps?"))
                 .setMessage(l.size() == 1 ? Idioma.t("Se quitarán la app y sus datos.", "The app and its data will be removed.") : Idioma.t("Se quitarán las apps y sus datos.", "The apps and their data will be removed."))
                 .setNegativeButton(Idioma.t("Cancelar", "Cancel"), null)
@@ -889,7 +905,8 @@ public class Inicio extends Activity {
                             accionApp(a, Intent.ACTION_DELETE);
                         });
                     }
-                }).show();
+                }).create();
+        Paneles.superponer(dialogoDesinstalar = d);   // encima de la barra y de las ventanas del escritorio (pedido 4/12)
     }
 
     void accionApp(App a, String accion) {
@@ -1039,7 +1056,13 @@ public class Inicio extends Activity {
             prefs.edit().putString("dock", String.join(",", d)).apply();
             mostrar();
         }));
-        if (Barra.activa) t.addView(filaMenu(ico(Barra.anclada(this, a.pkg) ? "ic_menu_close_clear_cancel" : "ic_menu_add"), Barra.textoAncla(Barra.anclada(this, a.pkg)), false,
+        boolean enStart = Anclas.contiene(ancladasInicio(), a.pkg), enBarra = Barra.anclada(this, a.pkg);
+        t.addView(filaMenu(ico(enStart ? "ic_menu_close_clear_cancel" : "ic_menu_add"), enStart ? Idioma.t("Desanclar de Inicio", "Unpin from Start") : Idioma.t("Anclar a Inicio", "Pin to Start"), false, x -> {
+            cerrar.run();
+            prefs.edit().putString("inicio_ancladas", String.join("\n", Anclas.alternar(ancladasInicio(), a.comp.flattenToShortString()))).apply();
+            if (Paneles.yo != null) Paneles.yo.refrescarApps();
+        }));
+        t.addView(filaMenu(ico(enBarra ? "ic_menu_close_clear_cancel" : "ic_menu_add"), Barra.textoAncla(enBarra), false,
                 x -> { cerrar.run(); Barra.alternarAncla(this, a.pkg, a.comp); }));
         if (Barra.yo != null && Barra.yo.abierta(a.pkg)) t.addView(filaMenu(ico("ic_close"), Idioma.t("Cerrar ventana", "Close window"), false,
                 x -> { cerrar.run(); peticionAgente(this, "cerrar " + a.pkg, r -> refrescarBarra(), null); }));
@@ -1051,12 +1074,12 @@ public class Inicio extends Activity {
         t.addView(raya, lr);
         LinearLayout pie = new LinearLayout(this);
         pie.addView(botonMenu("ic_check_circle_24px", Idioma.t("Selec.", "Select"), x -> { cerrar.run(); entrarSeleccion(a, enCajon); }), pesoUno());
-        if (enCajon) pie.addView(botonMenu("ic_menu_add", Idioma.t("Añadir a Inicio", "Add to Home"), x -> {
+        if (enCajon) pie.addView(botonMenu("ic_menu_add", Idioma.t("Pantalla inicio", "Home screen"), x -> {   // "Anclar a Inicio" es el de Windows
             cerrar.run();
             if (bloqueado()) return;
             ponerEnInicio(clave(a));
             refrescar();
-            Toast.makeText(this, Idioma.t(a.nombre + " está en el inicio", a.nombre + " is on the Home screen"), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, Idioma.t(a.nombre + " está en la pantalla de inicio", a.nombre + " is on the Home screen"), Toast.LENGTH_SHORT).show();
         }), pesoUno());
         else pie.addView(botonMenu("ic_delete", Idioma.t("Eliminar", "Remove"), x -> { cerrar.run(); if (!bloqueado()) quitarDelInicio(Arrays.asList(a)); }), pesoUno());
         if (desinstalable(a)) pie.addView(botonMenu("ic_minus", Idioma.t("Desinst.", "Uninstall"), x -> { cerrar.run(); desinstalar(Arrays.asList(a)); }), pesoUno());
@@ -1158,7 +1181,7 @@ public class Inicio extends Activity {
             desinstalar(new ArrayList<>(marcadas()));
             salirSeleccion();
         }));
-        if (enCajon) barraSel.addView(pildora("ic_menu_add", Idioma.t("Añadir a Inicio", "Add to Home"), x -> {
+        if (enCajon) barraSel.addView(pildora("ic_menu_add", Idioma.t("Añadir a la pantalla de inicio", "Add to Home screen"), x -> {
             if (!bloqueado()) { Set<String> s = enInicio(); for (App m : marcadas()) s.add(clave(m)); guardarEnInicio(s); }
             salirSeleccion();
             refrescar();
@@ -1878,7 +1901,7 @@ public class Inicio extends Activity {
     /** Ventana flotante de vidrio junto al ancla. Con el dedo aún puesto no es modal: moverlo inicia el arrastre (dispatchTouchEvent). */
     PopupWindow mostrarVentana(View contenido, View ancla) {
         contenido.setBackground(new Vidrio.Placa(contenido, dp(Fluent.CONTENEDOR), 0xD91E1E24));
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = new ScrollView(Paneles.ventanasSinOcultar(this));   // PopupWindow toma su WindowManager del contexto del contenido
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(contenido);
         PopupWindow ventana = new PopupWindow(scroll, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, !tocando);

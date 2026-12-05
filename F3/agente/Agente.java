@@ -39,7 +39,8 @@ public class Agente {
     static String isla = "off";   // rectángulo de la isla compacta ("x0,y0,x1,y1" en píxeles de Android): sus toques, el visor nos los da
     static boolean cargando;                     // Windows enchufado ("bat ...,on,...")
     static boolean gpsAndroid;                   // alguna app pide el GPS: Windows enciende su ubicación mientras dure
-    static final int TOPE_CLIP = 256 * 1024;     // "clip <base64>": la única línea de más de 64 (igual que Enlace.cs)
+    static final int TOPE_CLIP = 256 * 1024;     // "clip <base64>": línea larga (igual que Enlace.cs); cortarla cierra la sesión
+    static final int TOPE_RATON = 640;           // "raton e;e;...": hasta 32 eventos (F7/plan/escritorio_112_tandaFG.md §1); más largo se descarta
     static final String SHELL = "com.android.shell";
     static Object adm, altavoz;                  // AudioDeviceVolumeManager y el altavoz (virtio-snd sale como speaker)
     static Object dm;                            // DisplayManagerGlobal
@@ -49,12 +50,14 @@ public class Agente {
     public static void main(String[] a) throws Exception {
         if (a.length == 2 && a[0].equals("--traer")) { System.out.println("traer=" + traer(a[1])); return; }   // prueba desde adb
         // prueba desde adb (como shell, sin el puerto): --orden tareas | cerrar <pkg|*> | ajuste avion on ... (archivos en /data/local/tmp/files)
-        if (a.length > 1 && a[0].equals("--orden")) { System.out.println("orden=" + ejecutar(java.util.Arrays.copyOfRange(a, 1, a.length))); return; }
+        if (a.length > 1 && a[0].equals("--orden")) { escritorio = enEscritorio(); System.out.println("orden=" + ejecutar(java.util.Arrays.copyOfRange(a, 1, a.length))); return; }
         if (a.length == 1 && a[0].equals("--ayudante")) { ayudante(); return; }
         if (a.length == 2 && a[0].equals("--tecla")) { System.out.println("tecla=" + tecla(Integer.parseInt(a[1]))); return; }   // prueba desde adb
         if (a.length == 1 && a[0].equals("--oir")) { oirUbicacion(); Thread.sleep(120000); return; }   // prueba desde adb: mirar logcat -s agente
         if (a.length == 2 && a[0].equals("--ventana")) { escritorio = enEscritorio(); ventana(a[1]); return; }   // prueba desde adb (modo escritorio puesto)
         if (a.length == 1 && a[0].equals("--autoprueba-escritorio")) { autopruebaEscritorio(); return; }
+        if (a.length == 2 && a[0].equals("--raton")) {   // prueba desde adb (como shell): una línea "raton ..." del Visor
+            dm = Class.forName("android.hardware.display.DisplayManagerGlobal").getMethod("getInstance").invoke(null); escritorio = enEscritorio(); raton(a[1], 0); return; }
         if (a.length == 1 && a[0].equals("--vigilar")) { oirVentanas(); vigilarTareas(); Thread.sleep(3600000); return; }   // prueba desde adb: mirar logcat -s agente
         boolean servidor = a.length > 0 && a[0].equals("--escuchar");
         String host = servidor ? "" : (a.length > 0 ? a[0] : "10.0.3.2");
@@ -90,7 +93,8 @@ public class Agente {
         aot.setDaemon(true); aot.setPriority(Thread.MIN_PRIORITY); aot.start();
         // Ventanas libres de Android 17 (desktop windowing): sin estas dos, WM Shell responde "Not implemented". Surten efecto al reiniciar.
         // Paneles del launcher (isla, ajustes rápidos, notificaciones): superponerse, escribir brillo/giro y leer avisos.
-        sh("appops set com.surfacedual.launcher SYSTEM_ALERT_WINDOW allow; appops set com.surfacedual.launcher WRITE_SETTINGS allow; cmd notification allow_listener com.surfacedual.launcher/com.surfacedual.launcher.IslaOyente; settings put secure secure_overlay_settings 1");   // último: Ajustes de Android ya no oculta los paneles (16/11)
+        // SYSTEM_APPLICATION_OVERLAY: la Barra sigue visible con Ajustes delante (Ajustes oculta las superposiciones que no la tienen; F7/plan/escritorio_112_tandaBE.md, S7).
+        sh("appops set com.surfacedual.launcher SYSTEM_ALERT_WINDOW allow; appops set com.surfacedual.launcher SYSTEM_APPLICATION_OVERLAY allow; appops set com.surfacedual.launcher WRITE_SETTINGS allow; cmd notification allow_listener com.surfacedual.launcher/com.surfacedual.launcher.IslaOyente; settings put secure secure_overlay_settings 1");   // último: Ajustes de Android ya no oculta los paneles (16/11)
         // Launcher (17/11): leer el fondo para difuminarlo e imágenes para elegir fondo, poner widgets sin preguntar (YouTube Music
         // bajo el reloj) y tema oscuro de Android por omisión UNA vez (después manda la opción "Tema oscuro" del launcher).
         // La isla ya no usa accesibilidad (Centro de seguridad avisaba "acceso total"): se quita la entrada que dejaron versiones
@@ -173,7 +177,8 @@ public class Agente {
                             if (sesion != null) try { sesion.close(); } catch (IOException ignored) { }
                             sesion = s; sincronizado = false; pendientes.clear();
                         }
-                        new Thread(() -> atenderSesion(s)).start();
+                        int yo = nuevaSesionRaton();   // al aceptar, no al arrancar el hilo: un lector viejo que arranque tarde no invalida la nueva
+                        new Thread(() -> atenderSesion(s, yo)).start();
                     }
                 } catch (IOException e) { Log.w(TAG, "servidor: " + e.getMessage()); }
                 Thread.sleep(5000);
@@ -187,7 +192,7 @@ public class Agente {
                 espera = 5000;
                 synchronized (cerrojo) { sesion = s; sincronizado = false; pendientes.clear(); }
                 Log.i(TAG, "conectado a " + host + ":" + puerto);
-                atenderSesion(s);
+                atenderSesion(s, nuevaSesionRaton());
             } catch (IOException e) { }
             synchronized (cerrojo) { if (sesion == s) sesion = null; sincronizado = false; pendientes.clear(); }
             try { s.close(); } catch (IOException e) { }
@@ -197,29 +202,31 @@ public class Agente {
         }
     }
 
-    // Lectura acotada por bytes (nada se acumula sin tope): una línea de más de 64 que no sea "clip" se descarta entera;
+    // Lectura acotada por bytes (nada se acumula sin tope): una línea de más de 64 que no sea "clip" ni "raton" se descarta entera;
     // un "clip" de más de TOPE_CLIP corta la sesión. En el registro solo va la clave (ni portapapeles ni ubicación).
-    static void atenderSesion(Socket s) {
+    static void atenderSesion(Socket s, int yo) {
         try {
             java.io.InputStream in = new java.io.BufferedInputStream(s.getInputStream());
             java.io.ByteArrayOutputStream l = new java.io.ByteArrayOutputStream();
-            boolean descartar = false;
+            boolean descartar = false; int tope = 64;   // tope de esta línea: se decide al llegar al byte 65
             for (int b; (b = in.read()) >= 0; ) {
                 if (b == '\n') {
                     String t = l.toString("UTF-8");
                     if (!descartar && t.startsWith("rueda ")) try { rueda(t.trim()); } catch (Exception e) { Log.w(TAG, "rueda", e); }
+                    else if (!descartar && t.startsWith("raton ")) try { raton(t.trim(), yo); } catch (Exception e) { Log.w(TAG, "raton", e); }   // como la rueda: sin la cola de órdenes
                     else if (!descartar) { final int g = t.startsWith("escritorio ") ? pedidosEscritorio.incrementAndGet() : 0;   // la intención cuenta al llegar, no al salir de la cola
                         HUECOS.acquireUninterruptibly(); ORDENES.execute(() -> { try { if (g == 0) aplicar(t.trim()); else if (g == pedidosEscritorio.get()) { genLinea = g; aplicar(t.trim()); } else Log.i(TAG, "escritorio: sustituida en la cola"); } catch (Exception e) { Log.w(TAG, "fallo al aplicar " + t.split(" ")[0], e); } finally { HUECOS.release(); } }); }
-                    l.reset(); descartar = false;
+                    l.reset(); descartar = false; tope = 64;
                 } else if (!descartar) {
                     l.write(b);
-                    if (l.size() == 65 && !l.toString("UTF-8").startsWith("clip ")) descartar = true;
-                    else if (l.size() > TOPE_CLIP + 5) break;
+                    if (l.size() == 65) { String c = l.toString("UTF-8"); tope = c.startsWith("clip ") ? TOPE_CLIP + 5 : c.startsWith("raton ") ? TOPE_RATON : 64; }
+                    if (l.size() > tope) { if (tope == TOPE_CLIP + 5) break; descartar = true; }
                 }
             }
         } catch (IOException e) { }
         finally {
             synchronized (cerrojo) { if (sesion == s) { sesion = null; sincronizado = false; pendientes.clear(); } }
+            synchronized (cerrojoRaton) { if (sesionRaton == yo) soltarRaton(); }   // sin Visor no llegaría el "soltar" ni el "fuera"; una sesión ya sustituida no toca lo de la nueva
             try { s.close(); } catch (IOException e) { }
             // Siempre: si ya hubiera otra sesión con su tira, su siguiente mover/soltar la vuelve a abrir (selector pone el empezar); sin cancelar, una tira vieja quedaría abierta.
             ORDENES.execute(() -> { alAyudante("sinloc"); selector("cancelar,0"); });   // sin visor no llega el "soltar": la tira no se cierra sola; en la cola, tras las ubicaciones pendientes; sin Windows no llegan ubicaciones: fuera el proveedor de prueba
@@ -443,7 +450,7 @@ public class Agente {
             for (String v : p[1].split(";")) selector(v);   // tres dedos a los lados en el trackpad (la tira la dibuja el launcher); el visor puede juntar un final con lo siguiente
         } else if (p[0].equals("escritorio") && p[1].matches("[01]")) {
             escritorio(p[1].equals("1"), genLinea);   // Bandeja ("Modo escritorio Android" / quitar el teclado) por el Visor (generación contada al leerla)
-        } else if (p[0].equals("ventana") && p[1].matches("(izq|der|max|abajo|escritorio|cerrar)(;(izq|der|max|abajo|escritorio|cerrar)){0,3}")) {
+        } else if (p[0].equals("ventana") && p[1].matches("(izq|der|max|abajo|escritorio|cerrar|disenos)(;(izq|der|max|abajo|escritorio|cerrar|disenos)){0,3}")) {
             for (String v : p[1].split(";")) ventana(v);   // el Visor junta hasta 4 seguidas (Alt+F4 dos veces = dos cierres); fuera del modo, nada
         } else if (p[0].equals("pellizco") && p[1].matches("0\\.[0-9]{1,3}")) {
             // Pellizco claro (juntar) en el trackpad: solo un aviso al launcher; Android no hace zoom con él.
@@ -571,6 +578,7 @@ public class Agente {
             }
         });
         if (e) avisarBarra();   // la Barra recién puesta recibe las abiertas
+        else soltarRaton();   // sin modo escritorio no hay hover: el "fuera" del Visor llegaría solo con el siguiente movimiento
         Log.i(TAG, "escritorio " + (e ? "on" : "off"));
     }
 
@@ -608,8 +616,8 @@ public class Agente {
     }
     // shortcut: en memoria; si el agente se reinicia, un Win+D posterior no sube las bajadas antes (siguen en la Barra). Guardarla si molesta.
     static final java.util.ArrayList<Integer> minimizadas = new java.util.ArrayList<>();   // las que bajó "ventana escritorio", de arriba abajo (con cerrojoEscritorio)
-    // Órdenes del Visor en modo escritorio: izq|der|max|abajo (Win+flechas), cerrar (Alt+F4, como la X: removeTask) y escritorio
-    // (Win+D, tres dedos abajo: minimizar todas; otra vez, volver a subirlas, como Windows).
+    // Órdenes del Visor en modo escritorio: izq|der|max|abajo (Win+flechas), cerrar (Alt+F4, como la X: removeTask), escritorio
+    // (Win+D, tres dedos abajo: minimizar todas; otra vez, volver a subirlas, como Windows) y disenos (Win+Z).
     static void ventana(String v) throws Exception { synchronized (cerrojoEscritorio) {
         if (!escritorio) return;   // un "off" del launcher pudo ganar la carrera: fuera del modo, nada
         java.util.ArrayList<Object> visibles = new java.util.ArrayList<>(); java.util.HashSet<Integer> bajadas = new java.util.HashSet<>(); Object f = null;
@@ -634,11 +642,25 @@ public class Agente {
             return;
         }
         if (f == null) return;   // el foco no está en una ventana (el inicio, la Barra): nada, como Windows en el escritorio
+        if (v.equals("disenos")) { alLauncher("snap", "mostrar," + f.getClass().getField("taskId").getInt(f) + ",clic"); return; }   // Win+Z: panel de diseños tocable (§6.4)
         if (v.equals("cerrar")) { int id = f.getClass().getField("taskId").getInt(f); android.app.TaskInfo ti = (android.app.TaskInfo) f; android.content.ComponentName cn = ti.baseIntent != null && ti.baseIntent.getComponent() != null ? ti.baseIntent.getComponent() : ti.baseActivity; String pkg = cn == null ? null : cn.getPackageName();
             if (pkg == null || pkg.equals("com.surfacedual.launcher") || pkg.equals("com.android.systemui")) return;   // nunca el inicio ni SystemUI (ya no están en la desk: por si acaso)
             atm().getClass().getMethod("removeTask", int.class).invoke(atm(), id); Log.i(TAG, "ventana cerrar " + id); return; }
         int k = teclaVentana(v, maximizada(f));
         if (k != 0) combinacion(k);
+    } }
+    // Una ventana de la desk a la zona elegida en el panel de diseños: resizeTask como el usuario al arrastrar un borde (sin relanzar la app).
+    // Solo una tarea en ventana libre de la desk y un rectángulo dentro de su pantalla de 320x240 px como mínimo. Nunca moveTaskToDesk.
+    static boolean colocar(int id, android.graphics.Rect r) throws Exception { synchronized (cerrojoEscritorio) {
+        if (!escritorio) return false;   // llegó tarde, tras salir del modo
+        for (Object t : vivas()) if (t.getClass().getField("taskId").getInt(t) == id) {
+            Object w = configVentana(t);
+            if (!enDesk(t) || !((android.graphics.Rect) w.getClass().getMethod("getMaxBounds").invoke(w)).contains(r) || r.width() < 320 || r.height() < 240) return false;
+            atm().getClass().getMethod("resizeTask", int.class, android.graphics.Rect.class, int.class).invoke(atm(), id, r, 1 /* RESIZE_MODE_USER */);   // void en la 17 (medido)
+            Log.i(TAG, "colocar " + id + " " + r.toShortString());
+            return true;
+        }
+        return false;
     } }
     // Minimizar una ventana de la desk (Barra: clic en la enfocada). Meta+- solo baja la enfocada: si no lo está, se trae antes al frente.
     static boolean minimizar(int id) throws Exception { synchronized (cerrojoEscritorio) {
@@ -680,7 +702,9 @@ public class Agente {
         int L = android.view.KeyEvent.KEYCODE_LEFT_BRACKET, R = android.view.KeyEvent.KEYCODE_RIGHT_BRACKET, E = android.view.KeyEvent.KEYCODE_EQUALS, M = android.view.KeyEvent.KEYCODE_MINUS;
         boolean ok = teclaVentana("izq", false) == L && teclaVentana("izq", true) == L && teclaVentana("der", true) == R
                 && teclaVentana("max", false) == E && teclaVentana("max", true) == 0 && teclaVentana("abajo", true) == E && teclaVentana("abajo", false) == M
-                && teclaVentana("cerrar", false) == 0 && teclaVentana("otra", false) == 0;
+                && teclaVentana("cerrar", false) == 0 && teclaVentana("otra", false) == 0
+                && RATON.matcher("raton der,1,2,1;sobre,3,4;fuera;izq,5,6,2;der,7,8,0").matches() && RATON.matcher("raton fuera" + ";fuera".repeat(31)).matches()
+                && !RATON.matcher("raton fuera" + ";fuera".repeat(32)).matches() && ("raton der,99999,99999,1" + ";der,99999,99999,1".repeat(31)).length() <= TOPE_RATON && !RATON.matcher("raton der,1,2,2").matches() && !RATON.matcher("raton sobre,-1,2").matches() && !RATON.matcher("raton izq,1,2").matches();
         System.out.println(ok ? "escritorio OK" : "escritorio FALLA");
         if (!ok) System.exit(1);
     }
@@ -1076,7 +1100,7 @@ public class Agente {
                     try { esLauncher = c.getPeerCredentials().getUid() == uidLauncher(); }
                     catch (Exception e) { esLauncher = false; }
                     if (!esLauncher) { c.close(); continue; }
-                    colaLauncher.execute(() -> { try (android.net.LocalSocket x = c) { atender(x); } catch (Exception e) { Log.w(TAG, "launcher", e); } });
+                    colaLauncher.execute(() -> { try { atender(c); } catch (Throwable e) { Log.w(TAG, "launcher", e); try { c.close(); } catch (IOException x) { } } });
                 }
             } catch (IOException e) { Log.w(TAG, "sin socket " + SOCKET + ", reintento en 15 s", e); }   // otra app lo ocupa: el launcher no la cree
             try { Thread.sleep(15000); } catch (InterruptedException e) { return; }
@@ -1088,13 +1112,25 @@ public class Agente {
         return (int) pm.getClass().getMethod("getPackageUid", String.class, long.class, int.class).invoke(pm, "com.surfacedual.launcher", 0L, 0);
     }
 
+    // "minis" tarda ~1,6 s (sonda S6) y la vista previa de la Barra la pide al pasar el ratón: va en su propia cola para que traer, colocar o
+    // minimizar no esperen detrás. Una en curso y otra esperando; una tercera se cierra sin "ok" (el launcher sigue con las que tiene en disco).
+    static final java.util.concurrent.ExecutorService colaMinis = java.util.concurrent.Executors.newSingleThreadExecutor();
+    static final java.util.concurrent.Semaphore huecosMinis = new java.util.concurrent.Semaphore(2);
     static void atender(android.net.LocalSocket c) throws Exception {
         c.setSoTimeout(2000);
         String l = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.US_ASCII)).readLine();
-        if (l == null || l.isEmpty()) return;
-        String r = ejecutar(l.split(" "));
-        if (r == null) return;   // orden desconocida o fallida: sin "ok", el launcher hace lo suyo
-        c.getOutputStream().write(("ok" + r + "\n").getBytes(StandardCharsets.US_ASCII));
+        if (l != null && l.startsWith("minis")) {
+            if (!huecosMinis.tryAcquire()) { c.close(); return; }
+            colaMinis.execute(() -> { try { responder(c, l); } catch (Exception e) { Log.w(TAG, "launcher", e); } finally { huecosMinis.release(); } });
+            return;
+        }
+        responder(c, l);
+    }
+    static void responder(android.net.LocalSocket c, String l) throws Exception {
+        try (android.net.LocalSocket x = c) {
+            String r = l == null || l.isEmpty() ? null : ejecutar(l.split(" "));
+            if (r != null) x.getOutputStream().write(("ok" + r + "\n").getBytes(StandardCharsets.US_ASCII));   // sin "ok" (desconocida o fallida), el launcher hace lo suyo
+        }
     }
 
     // Órdenes del launcher. Devuelve null (sin "ok"), "" o " datos".
@@ -1182,6 +1218,9 @@ public class Agente {
                 pdf.delete(); txt.delete(); o.delete();
                 if (!encolado) { new java.io.File(d, "trabajo.pdf").delete(); new java.io.File(d, "trabajo.txt").delete(); d.delete(); }   // lo que no llego a Windows no se queda en Intercambio
             }   // acepte o rechace, el original no se queda en el almacenamiento de Android
+        } else if (p[0].equals("colocar") && String.join(" ", p).matches("colocar [0-9]{1,9}( [0-9]{1,5}){4}")) {
+            // Panel de diseños del launcher (§6.3): "colocar <taskId> <l> <t> <r> <b>", separados por espacios como "cmd activity task resize" (sonda S2)
+            if (!colocar(Integer.parseInt(p[1]), new android.graphics.Rect(Integer.parseInt(p[2]), Integer.parseInt(p[3]), Integer.parseInt(p[4]), Integer.parseInt(p[5])))) return null;
         } else if (p[0].equals("minimizar") && p.length == 2 && p[1].matches("[0-9]{1,9}")) {
             if (!minimizar(Integer.parseInt(p[1]))) return null;   // clic en la enfocada de la Barra; sin "ok", el launcher no cambia nada
         } else if (p[0].equals("escritorio") && p.length == 2 && p[1].matches("on|off")) {
@@ -1476,6 +1515,96 @@ public class Agente {
                 new android.view.MotionEvent.PointerProperties[]{pp}, new android.view.MotionEvent.PointerCoords[]{pc}, meta & 0x1003 /* Mayús, Alt, Ctrl */, 0, 1, 1, 0, 0,
                 android.view.InputDevice.SOURCE_MOUSE, 0);   // solo MOUSE: con MOUSE|TOUCHSCREEN el cursor queda en NaN y no llega a ninguna ventana (medido); el modo táctil sigue puesto
         try { inyectar(e); } finally { e.recycle(); }
+    }
+
+    // Ratón real del Visor (F7/plan/escritorio_112_tandaCD.md; protocolo en escritorio_112_tandaFG.md §1): "raton e;e;..." en orden.
+    // der = botón secundario inyectado como SOURCE_MOUSE (menú contextual); sobre/fuera = hover (tooltips, botones de la barra de título,
+    // menú de diseño); izq solo se observa para el panel de diseños (el toque de siempre ya va por la pantalla táctil).
+    static final String EV_RATON = "(?:der,[0-9]{1,5},[0-9]{1,5},[01]|izq,[0-9]{1,5},[0-9]{1,5},[012]|sobre,[0-9]{1,5},[0-9]{1,5}|fuera)";
+    static final java.util.regex.Pattern RATON = java.util.regex.Pattern.compile("raton " + EV_RATON + "(?:;" + EV_RATON + "){0,31}");   // compilada una vez: hasta 30 líneas por segundo
+    static final Object cerrojoRaton = new Object();   // el lector de una sesión que muere y el de la nueva pueden coincidir un instante
+    static boolean derPulsado, hover; static long derT; static int rx, ry, sesionRaton;   // con cerrojoRaton; sesionRaton: la del Visor vigente
+    static int arrastre = -1, ay; static boolean snapVisto;   // ventana cogida por la barra de título (taskId), y de su pulsación; panel de diseños mostrado
+    static java.lang.reflect.Method botonAccion;   // MotionEvent.setActionButton (oculto): BUTTON_PRESS/RELEASE sin él se rechazan (sonda S9)
+    static void raton(String l, int sesion) throws Exception {
+        if (!RATON.matcher(l).matches()) return;
+        Object di = dm.getClass().getMethod("getDisplayInfo", int.class).invoke(dm, 0);
+        int w = di.getClass().getField("logicalWidth").getInt(di), h = di.getClass().getField("logicalHeight").getInt(di);   // girada, como manda el Visor
+        float dp = di.getClass().getField("logicalDensityDpi").getInt(di) / 160f;
+        synchronized (cerrojoRaton) {
+            if (sesion != sesionRaton) return;   // de una sesión ya sustituida
+            for (String ev : l.substring(6).split(";")) try {   // un evento que falla no se lleva los siguientes (un soltar)
+                String[] c = ev.split(",");
+                if (c[0].equals("fuera")) { salirHover(); continue; }
+                int x = Integer.parseInt(c[1]), y = Integer.parseInt(c[2]);
+                if (x >= w || y >= h) {   // fuera de la pantalla (p. ej. giró entre medias): ese evento no, salvo un soltar, que se lleva al borde
+                    if (c.length < 4 || !c[3].equals(c[0].equals("der") ? "0" : "2")) continue;
+                    x = Math.min(x, w - 1); y = Math.min(y, h - 1);
+                }
+                if (c[0].equals("izq")) { snap(Integer.parseInt(c[3]), x, y, dp); continue; }
+                if (c[0].equals("sobre")) { if (!derPulsado && escritorio) { rx = x; ry = y; mover(android.view.MotionEvent.ACTION_HOVER_MOVE, x, y, 0, 0); hover = true; } continue; }
+                int S = android.view.MotionEvent.BUTTON_SECONDARY;
+                if (c[3].equals("1")) {
+                    if (derPulsado) try { soltarDer(); } catch (Exception e) { Log.w(TAG, "raton: soltar el anterior " + e); }   // se perdió su "soltar"; si no se deja, el DOWN nuevo lo sustituye (sigue "pulsado" si este también falla)
+                    salirHover();   // como un ratón real: sin hover durante el clic
+                    rx = x; ry = y; derT = android.os.SystemClock.uptimeMillis();
+                    mover(android.view.MotionEvent.ACTION_DOWN, x, y, S, 0);
+                    derPulsado = true;   // solo si el DOWN entró
+                    mover(android.view.MotionEvent.ACTION_BUTTON_PRESS, x, y, S, S);
+                } else if (derPulsado) { rx = x; ry = y; soltarDer(); }   // sin botón pulsado (el Visor descartó la pulsación), un "soltar" no hace nada
+            } catch (Exception e) { Log.w(TAG, "raton " + ev + ": " + e); }
+        }
+    }
+    static void soltarDer() throws Exception {   // si el UP no entra, sigue pulsado: el próximo soltar o el fin de sesión lo reintenta
+        try { mover(android.view.MotionEvent.ACTION_BUTTON_RELEASE, rx, ry, 0, android.view.MotionEvent.BUTTON_SECONDARY); } catch (Exception e) { Log.w(TAG, "raton: " + e); }   // sin él, el UP suelta igual
+        mover(android.view.MotionEvent.ACTION_UP, rx, ry, 0, 0);
+        derPulsado = false;
+    }
+    /** Fin de sesión: nada pulsado, sin hover y sin panel de diseños a la vista. */
+    static void soltarRaton() {
+        synchronized (cerrojoRaton) {
+            try { if (derPulsado) soltarDer(); } catch (Exception e) { Log.w(TAG, "raton: soltar " + e); }   // cada uno por su lado; lo que falle sigue marcado y se reintenta
+            try { salirHover(); } catch (Exception e) { Log.w(TAG, "raton: hover " + e); }
+            if (snapVisto) alLauncher("snap", "ocultar");
+            arrastre = -1; snapVisto = false;
+        }
+    }
+    /** Sesión nueva del Visor: suelta lo que dejó la anterior y, desde aquí, solo cuentan los "raton" de esta. */
+    static int nuevaSesionRaton() { synchronized (cerrojoRaton) { soltarRaton(); return ++sesionRaton; } }
+    static void salirHover() throws Exception { if (hover) { mover(android.view.MotionEvent.ACTION_HOVER_EXIT, rx, ry, 0, 0); hover = false; } }
+    /** Un evento de ratón (puntero 0, SOURCE_MOUSE) por el mismo inyectar de la rueda; boton != 0 = actionButton de BUTTON_PRESS/RELEASE. */
+    static void mover(int accion, int x, int y, int botones, int boton) throws Exception {
+        android.view.MotionEvent.PointerProperties pp = new android.view.MotionEvent.PointerProperties();
+        pp.toolType = android.view.MotionEvent.TOOL_TYPE_MOUSE; pp.id = 0;
+        android.view.MotionEvent.PointerCoords pc = new android.view.MotionEvent.PointerCoords();
+        pc.x = x; pc.y = y;
+        long t = android.os.SystemClock.uptimeMillis();
+        boolean pulsado = accion == android.view.MotionEvent.ACTION_DOWN || accion == android.view.MotionEvent.ACTION_UP || boton != 0;
+        android.view.MotionEvent e = android.view.MotionEvent.obtain(pulsado ? derT : t, t, accion, 1, new android.view.MotionEvent.PointerProperties[]{pp},
+                new android.view.MotionEvent.PointerCoords[]{pc}, 0, botones, 1, 1, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0);
+        try {
+            if (boton != 0) { if (botonAccion == null) botonAccion = android.view.MotionEvent.class.getMethod("setActionButton", int.class); botonAccion.invoke(e, boton); }
+            if (!inyectar(e)) throw new IOException("rechazado " + android.view.MotionEvent.actionToString(accion));   // quien llama no da el estado por cambiado
+        } finally { e.recycle(); }
+    }
+    // Arrastre de una ventana por su barra de título (diseño §6): al subir cerca del borde de arriba, el launcher pinta el panel de diseños
+    // (OrdenPanel "snap": mostrar,<taskId> | mover,x,y | soltar,x,y | ocultar) y, al soltar sobre una zona, pide "colocar". fase 0/1/2.
+    static void snap(int fase, int x, int y, float dp) {
+        try {
+            boolean vivo = fase != 0 && arrastre > 0 && escritorio;
+            if (snapVisto && (!vivo || fase == 1 && y > 200 * dp)) { snapVisto = false; alLauncher("snap", "ocultar"); }   // cancelado o de vuelta abajo: como Windows, se va
+            else if (vivo && snapVisto) alLauncher("snap", (fase == 2 ? "soltar," : "mover,") + x + "," + y);
+            else if (vivo && fase == 1 && y < Math.min(64 * dp, ay - 8 * dp)) { snapVisto = true; alLauncher("snap", "mostrar," + arrastre); alLauncher("snap", "mover," + x + "," + y); }
+            if (fase != 1) { arrastre = -1; snapVisto = false; }
+            if (fase == 0 && escritorio) for (Object t : vivas()) {   // de arriba abajo: la primera ventana (libre o PiP) bajo el punto es la cogida
+                Object wc = configVentana(t); int modo = entero(wc, "getWindowingMode");
+                if (modo != 5 && modo != 2 || !t.getClass().getField("isVisible").getBoolean(t)) continue;   // el fondo de la desk y el inicio, a pantalla completa, no tapan
+                android.graphics.Rect b = (android.graphics.Rect) wc.getClass().getMethod("getBounds").invoke(wc);
+                if (!b.contains(x, y)) continue;
+                if (enDesk(t) && y < b.top + 40 * dp) { arrastre = t.getClass().getField("taskId").getInt(t); ay = y; }   // por la barra de título de AOSP (40 dp)
+                break;
+            }
+        } catch (Exception e) { Log.w(TAG, "snap: " + e); }
     }
 
     /** Pulsa y suelta una tecla inyectándola en el sistema desde este proceso root (sin arrancar "input": instantáneo). */

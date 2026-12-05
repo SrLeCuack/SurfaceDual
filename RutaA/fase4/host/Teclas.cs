@@ -7,7 +7,7 @@
 //  - Captura (la tecla de captura que comparte sitio con F8, sin Fn): Impr Pant va a Android como KEY_SYSRQ (VisorVM.Linux) y Win+Mayús+S se queda aquí
 //    y hace la captura de Android, no la Herramienta Recortes. F8 (con Fn) sigue siendo F8 de Android.
 //  - Modo escritorio de Android (línea "escritorio 1" del agente; F7/plan/modo_escritorio_diseno.md): Win+←/→/↑/↓ y Win+D son órdenes de ventana
-//    (el agente decide con el estado de la ventana), Alt+F4 cierra la ventana enfocada y Alt+Tab (Mayús = hacia atrás, Esc = cancelar) es el selector
+//    (el agente decide con el estado de la ventana), Win+Z = panel de diseños (Snap Layouts), Alt+F4 cierra la ventana enfocada y Alt+Tab (Mayús = hacia atrás, Esc = cancelar) es el selector
 //    de apps del launcher. Fuera del modo, nada de esto cambia.
 //  - Todo lo demás, a Android. Una tecla se suelta donde se pulsó: si Windows la vio bajar, Windows la ve subir.
 using System;
@@ -25,7 +25,7 @@ sealed class TeclasVisor
     int wins;   // 1 = izquierda, 2 = derecha
     bool otra, modificador, copilot, recorte;   // desde que bajó Win: hubo otra tecla; había un modificador puesto
     internal bool Escritorio;   // modo escritorio de Android, según el agente
-    internal string Orden;      // con Ventana: izq|der|max|abajo|escritorio|cerrar; con Selector: mover,N|soltar,N|cancelar,N
+    internal string Orden;      // con Ventana: izq|der|max|abajo|escritorio|disenos|cerrar; con Selector: mover,N|soltar,N|cancelar,N
     readonly HashSet<uint> tragadas = new HashSet<uint>();   // teclas físicas hechas orden: su repetición y su "arriba" no son de nadie
     int altTab;   // pasos del selector abierto con Alt+Tab (+1 por Tab, -1 con Mayús)
     bool altTabAbierto;
@@ -93,7 +93,7 @@ sealed class TeclasVisor
         }
         if (Escritorio && !yaAbajo)
         {
-            string o = wins == 0 ? null : vk == 0x25 ? "izq" : vk == 0x27 ? "der" : vk == 0x26 ? "max" : vk == 0x28 ? "abajo" : vk == 0x44 ? "escritorio" : null;
+            string o = wins == 0 ? null : vk == 0x25 ? "izq" : vk == 0x27 ? "der" : vk == 0x26 ? "max" : vk == 0x28 ? "abajo" : vk == 0x44 ? "escritorio" : vk == 0x5A ? "disenos" : null;
             if (o != null) { otra = true; tragadas.Add(id); Orden = o; return Que.Nada | Que.Ventana | Que.Mascara; }   // la máscara: soltar Win no abre Inicio
             if (wins == 0 && vk == F4 && Con(0xA4, 0xA5)) { tragadas.Add(id); Orden = "cerrar"; return Que.Nada | Que.Ventana; }
             if (wins == 0 && vk == Tab && Con(0xA4, 0xA5))
@@ -171,6 +171,7 @@ sealed class TeclasVisor
         es(p(v, 0x26, true, false, true), Ven); ok &= ord("max"); es(p(v, 0x26, false, false, true), Que.Nada);
         es(p(v, 0x28, true, false, true), Ven); ok &= ord("abajo"); es(p(v, 0x28, false, false, true), Que.Nada);
         es(p(v, 0x27, true, false, true), Ven); ok &= ord("der"); es(p(v, 0x44, true, false, true), Ven); ok &= ord("escritorio");
+        es(p(v, 0x5A, true, false, true), Ven); ok &= ord("disenos"); es(p(v, 0x5A, false, false, true), Que.Nada);                       // Win+Z: panel de diseños
         es(p(v, LWin, false, true, true), W); es(p(v, 0x27, false, false, false), Que.Nada); es(p(v, 0x44, false, false, false), Que.Nada);   // Win no es "sola"; las flechas suben después
         es(p(v, LWin, true, false, false), W); es(p(v, LWin, false, true, true), Ini);                                                     // Win sola sigue igual (el agente abre la ventana de apps)
         es(p(v, 0x25, true, false, false), A); es(p(v, 0x25, false, false, false), A);                                                     // ← sola: Android

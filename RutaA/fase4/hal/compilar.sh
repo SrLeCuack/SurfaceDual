@@ -36,7 +36,7 @@ $CXX $GI -fPIE -pie $H/gralloc/prueba_yuv.cpp $O/dxguids.o $O/libaidl_graficos.a
 $CXX $GI -I$H/inc/shim -I$H/inc/c3 -fPIE -pie $H/composer/composer.cpp $H/composer/entrada.cpp $O/dxguids.o $O/libaidl_graficos.a -lbinder_ndk $GL -ldl \
      -o $O/android.hardware.graphics.composer3-service.ranchu
 # Sonda de GPU (modo compatible, 28/11): corre en init antes de SurfaceFlinger y fija vendor.sd.gpu_cpu (ver sonda/sonda.cpp).
-$CXX $GI -fPIE -pie $H/sonda/sonda.cpp $O/dxguids.o -lbinder_ndk $GL -ldl -o $O/sdsonda
+$CXX $GI -fPIE -pie $H/sonda/sonda.cpp $O/dxguids.o -lbinder_ndk $GL -ldl -lEGL -lGLESv2 -o $O/sdsonda
 ls -la $O/android.hardware.graphics.allocator-service.ranchu $O/sdsonda $O/mapper.ranchu.so $O/android.hardware.graphics.composer3-service.ranchu
 
 # Audio Android: C y ALSA del sysroot, sin tinyalsa ni bibliotecas C++.

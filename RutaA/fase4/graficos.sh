@@ -120,15 +120,16 @@ done
 sed -i '/^    start vendor.graphics.allocator.ranchu$/d' $V/etc/init/hw/init.ranchu.rc
 ! grep -q '^    start vendor.graphics.allocator.ranchu$' $V/etc/init/hw/init.ranchu.rc
 cat > $V/etc/init/vendor.sdgpu.rc <<'RC'
-# La sonda decide vendor.sd.gpu_cpu (RutaA/fase4/hal/sonda). exec_start bloquea init hasta que acaba (3 s como mucho), así
-# surfaceflinger (boot) y los HAL nacen después. ro.boot.sd_gpu=cpu|gpu (androidboot.sd_gpu del bootconfig) fuerza el modo.
+# La sonda decide vendor.sd.gpu_cpu (RutaA/fase4/hal/sonda). exec_start bloquea init hasta que acaba (3 s por etapa como mucho), así
+# surfaceflinger (boot) y los HAL nacen después. ro.boot.sd_gpu=cpu|gpu (androidboot.sd_gpu del bootconfig) fuerza el modo;
+# probar = el Snapdragon X2 no se veta y decide la prueba (clear + dibujo, 3 etapas de 3 s + 1 s de recogida como mucho: por eso timeout_period 12).
 service vendor.sdgpu_sonda /vendor/lib64/wsl/sdsonda
     seclabel u:r:hal_graphics_composer_default:s0
     user system
     group graphics
     oneshot
     disabled
-    timeout_period 10
+    timeout_period 12
 
 # Caché de la sonda (G4, 30/11): se graba solo cuando Android terminó de arrancar con GPU; el arranque que la usa la borra.
 service vendor.sdgpu_ok /vendor/lib64/wsl/sdsonda ok

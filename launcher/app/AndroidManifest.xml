@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- ventana superpuesta de la isla dinámica -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- barra de tareas y diseños visibles con Ajustes abierto (lo oculta con HIDE_NON_SYSTEM_OVERLAY_WINDOWS); el agente pone la appop en allow -->
+    <uses-permission android:name="android.permission.SYSTEM_APPLICATION_OVERLAY" />
     <!-- ajustes rápidos propios: ver el Wi-Fi, mover brillo y giro (el agente concede WRITE_SETTINGS por appops) -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- ajustes rápidos: "Conectado" si Android tiene Internet (sale por la red de la VM, no por un Wi-Fi propio) -->

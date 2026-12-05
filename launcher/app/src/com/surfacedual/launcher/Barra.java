@@ -48,9 +48,11 @@ import java.util.TimeZone;
  * batería con ACTION_BATTERY_CHANGED y red con el callback de ConnectivityManager, registrados solo mientras la barra existe.
  * Abiertas: "tareas" del agente al mostrarse, al entrar el puntero en la barra, tras cada acción propia y cuando el agente
  * las difunde (OrdenPanel --es tareas).
+ * 1.1.2 (F7/plan/escritorio_112_tandaBE.md): vista previa al pasar el ratón por una abierta, "Archivos" anclado una vez el primero.
  */
 final class Barra {
     static final String TAG = "barra";
+    static final int FONDO = 0xF2202020;   // casi opaco y sin desenfoque en vivo (batería, §3 D3); también la vista previa y Snap
     static final int ALTO = 48;   // dp, como Windows 11; lo que hoy tapa de una ventana maximizada (§13 T1, respaldo sin reserva)
     static volatile boolean activa;
     static Barra yo;
@@ -59,7 +61,7 @@ final class Barra {
     /** Pone o quita el modo según lo que anuncia el agente (en el hilo principal: OrdenPanel y respuestas del agente). */
     static void modo(Context c, boolean on) {
         if (on && yo == null) { Barra b = new Barra(c.getApplicationContext()); if (b.poner()) { yo = b; b.pedirTareas(); } }
-        else if (!on && yo != null) { yo.quitar(); yo = null; }
+        else if (!on && yo != null) { yo.quitar(); yo = null; Snap.ocultar(); }
         boolean ahora = yo != null;   // sin ventana (sin permiso de superposición) el launcher sigue como fuera del modo: el dock no se esconde
         if (ahora == activa) return;
         activa = ahora;
@@ -81,6 +83,7 @@ final class Barra {
     View bateria;
     TextView hora, fecha;
     String tareas = "", pintado;
+    boolean pintando;
     List<String> orden = new java.util.ArrayList<>();
     long pedido;
     int gen;   // cada petición o difusión de tareas: una respuesta más vieja que la última no se pinta
@@ -103,7 +106,7 @@ final class Barra {
                 return super.dispatchHoverEvent(e);
             }
         };
-        raiz.setBackgroundColor(0xF2202020);   // casi opaca y sin desenfoque en vivo (batería, §3 D3)
+        raiz.setBackgroundColor(FONDO);
         View borde = new View(v);
         borde.setBackgroundColor(0x14FFFFFF);
         raiz.addView(borde, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1, Gravity.TOP));
@@ -163,6 +166,7 @@ final class Barra {
         // Si gana la sonda "recorte" (§14.1), la franja de abajo es un recorte de pantalla: la barra tiene que poder dibujarse en él.
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         lp.setTitle("SurfaceDual barra");
+        sinOcultar(lp);
         try { p.wm.addView(raiz, lp); } catch (RuntimeException e) { Log.w(TAG, "sin ventana", e); return false; }
 
         escuchar();
@@ -172,9 +176,17 @@ final class Barra {
         return true;
     }
 
+    /** Ajustes de Android (HIDE_NON_SYSTEM_OVERLAY_WINDOWS) ocultaba la barra con él abierto (la S7 "inconclusa", medido 5/12).
+     *  Superposición "de sistema" (API oculta): solo vale con la appop SYSTEM_APPLICATION_OVERLAY en allow, que pone el agente. */
+    static void sinOcultar(WindowManager.LayoutParams lp) {
+        try { lp.getClass().getMethod("setSystemApplicationOverlay", boolean.class).invoke(lp, true); }
+        catch (ReflectiveOperationException | RuntimeException e) { Log.w(TAG, "superposición de sistema: " + e); }
+    }
+
     void quitar() {
         Paneles.HILO.removeCallbacks(luego);
         Paneles.HILO.removeCallbacks(arriba);
+        quitarPrevia();
         for (BroadcastReceiver r : new BroadcastReceiver[] { alReloj, alaPila }) try { ctx.unregisterReceiver(r); } catch (IllegalArgumentException ignored) { }
         try { ctx.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(alaRed); } catch (RuntimeException ignored) { }
         View r = raiz;
@@ -191,6 +203,7 @@ final class Barra {
 
     void subir() {
         if (yo != this || !raiz.isAttachedToWindow()) return;
+        quitarPrevia();   // cuelga de la ventana de la barra, que se quita y se vuelve a poner
         try { p.wm.removeViewImmediate(raiz); p.wm.addView(raiz, lp); } catch (RuntimeException e) { Log.w(TAG, "al frente", e); }
         sinEncima(raiz);   // quitada bajo el puntero no recibe HOVER_EXIT
     }
@@ -285,13 +298,27 @@ final class Barra {
     static List<String> ancladas(Context c) {
         SharedPreferences pr = c.getSharedPreferences("barra", Context.MODE_PRIVATE);
         String s = pr.getString("ancladas", null);
-        if (s != null) return Anclas.leer(s);
-        // La primera vez, las del dock del inicio (en escritorio el dock se esconde: la barra lo sustituye).
-        List<String> l = new java.util.ArrayList<>();
-        Inicio ini = Inicio.instancia;
-        if (ini == null) return l;
-        for (String pkg : ini.dock()) { Inicio.App a = ini.buscar(pkg); if (a != null) l.add(a.comp.flattenToShortString()); }
-        pr.edit().putString("ancladas", String.join("\n", l)).apply();
+        if (s != null && pr.getBoolean("explorador", false)) return Anclas.leer(s);
+        List<String> l = s != null ? Anclas.leer(s) : new java.util.ArrayList<>();
+        if (s == null) {   // la primera vez, las del dock del inicio (en escritorio el dock se esconde: la barra lo sustituye)
+            Inicio ini = Inicio.instancia;
+            if (ini == null) return l;
+            for (String pkg : ini.dock()) { Inicio.App a = ini.buscar(pkg); if (a != null) l.add(a.comp.flattenToShortString()); }
+        }
+        // Explorador de archivos (DocumentsUI, "Archivos"), el primero y una sola vez: también a quien ya tenía ancladas, y
+        // desanclado no vuelve (punto 8). Medido S3: MAIN + APP_FILES = com.google.android.documentsui/...LauncherActivity.
+        // shortcut: con varios exploradores se ancla el primero que dé Android; la imagen solo trae DocumentsUI (S3). Si se instalan otros, preferir DocumentsUI.
+        List<android.content.pm.ResolveInfo> q = c.getPackageManager().queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_FILES), 0);
+        if (!q.isEmpty()) l = conExplorador(l, new ComponentName(q.get(0).activityInfo.packageName, q.get(0).activityInfo.name).flattenToShortString());
+        pr.edit().putString("ancladas", String.join("\n", l)).putBoolean("explorador", true).apply();
+        return l;
+    }
+
+    /** El explorador el primero; si ya estaba (por paquete), se mueve allí en vez de repetirse. */
+    static List<String> conExplorador(List<String> ancladas, String comp) {
+        List<String> l = new java.util.ArrayList<>(ancladas);
+        l.removeIf(x -> Anclas.paquete(x).equals(Anclas.paquete(comp)));
+        l.add(0, comp);
         return l;
     }
 
@@ -332,6 +359,7 @@ final class Barra {
         pintado = clave;
         Map<String, Boton> antes = new HashMap<>();
         for (int k = 1; k < centro.getChildCount(); k++) { Boton b = (Boton) centro.getChildAt(k); antes.put(b.icono.paquete, b); }
+        pintando = true;   // quitar y volver a poner un botón le manda un HOVER_EXIT falso (el puntero sigue encima)
         centro.removeViews(1, centro.getChildCount() - 1);
         for (Anclas.Icono i : l) {
             Boton b = antes.remove(i.paquete);
@@ -340,20 +368,21 @@ final class Barra {
             b.icono = i;
             centro.addView(b, new LinearLayout.LayoutParams(p.dp(44), p.dp(40)));
             marcar(b, nuevo);
+            if (b == previaDe && i.tarea < 0) quitarPrevia();   // se cerró la app de la vista previa
             if (nuevo && Fluent.mueve()) {
                 b.setAlpha(0f); b.setScaleX(.6f); b.setScaleY(.6f);
                 b.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Fluent.RAPIDO).setInterpolator(Fluent.ENTRADA);
             }
         }
+        pintando = false;
+        if (previaDe != null && previaDe.getParent() == null) quitarPrevia();   // su botón ya no está
     }
 
     Boton botonApp(String pkg) {
         Boton[] b = new Boton[1];
         b[0] = boton(x -> clic(b[0].icono), (x, e) -> menuApp(b[0], b[0].icono, e));
-        Drawable ic = p.iconoPaquete(pkg);
-        Drawable.ConstantState cs = ic.getConstantState();   // copia: el Drawable del inicio no puede tener dos tamaños
         ImageView iv = new ImageView(p.ctx);
-        iv.setImageDrawable(cs != null ? cs.newDrawable() : ic);
+        iv.setImageDrawable(copia(p.iconoPaquete(pkg)));
         b[0].addView(iv, new FrameLayout.LayoutParams(p.dp(24), p.dp(24), Gravity.CENTER));
         View punto = new View(p.ctx);
         punto.setBackground(p.fondo(Color.WHITE, 0, 2));
@@ -362,10 +391,12 @@ final class Barra {
         b[0].addView(punto, lpp);
         b[0].punto = punto;
         String n = p.etiqueta(pkg);
-        b[0].setTooltipText(n);
         b[0].setContentDescription(n);
         return b[0];
     }
+
+    /** Copia: el Drawable del inicio no puede tener dos tamaños. */
+    static Drawable copia(Drawable d) { Drawable.ConstantState cs = d.getConstantState(); return cs != null ? cs.newDrawable() : d; }
 
     /** Indicador de Windows 11: punto gris = abierta, raya de acento más larga = enfocada (con un poco de fondo). */
     void marcar(Boton b, boolean ya) {
@@ -373,12 +404,14 @@ final class Barra {
         float escala = i.enfocada ? 1f : .375f, alfa = i.tarea < 0 ? 0f : 1f;
         ((GradientDrawable) b.punto.getBackground()).setColor(i.enfocada ? Tema.acento : 0x99FFFFFF);
         b.base = i.enfocada ? 150 : 0;
+        b.setTooltipText(i.tarea < 0 ? b.getContentDescription() : null);   // abierta: su nombre ya sale en la vista previa
         b.pintar();
         if (ya || !Fluent.mueve()) { b.punto.setScaleX(escala); b.punto.setAlpha(alfa); return; }
         b.punto.animate().scaleX(escala).alpha(alfa).setDuration(Fluent.RAPIDO).setInterpolator(Fluent.ENTRADA);
     }
 
     void clic(Anclas.Icono i) {
+        quitarPrevia();
         p.cerrar();   // un panel abierto (ventana de apps, qs...) no se queda delante de la app
         if (i.tarea < 0) { abrir(i); return; }
         // Enfocada: minimizar (orden del agente §4). Si no: traerla (la de Recientes).
@@ -403,12 +436,13 @@ final class Barra {
 
     /** Clic derecho o mantener: el mismo menú que mantener pulsada una app en el inicio (Inicio.menuApp), junto al cursor. */
     void menuApp(View ancla, Anclas.Icono i, MotionEvent e) {
+        quitarPrevia();
         Inicio ini = Inicio.instancia;
         Inicio.App a = ini == null ? null : ini.buscar(i.paquete);
         if (a != null) { ini.menuDesde(ancla, a, e, true); return; }
         if (i.tarea < 0) return;
         // Tarea de una app sin icono en el cajón (no hay menú del inicio para ella): solo "Cerrar ventana".
-        android.widget.PopupMenu m = new android.widget.PopupMenu(p.ctx, ancla);
+        android.widget.PopupMenu m = new android.widget.PopupMenu(Paneles.ventanasSinOcultar(p.ctx), ancla);   // visible con Ajustes delante, como la barra
         m.getMenu().add(Idioma.t("Cerrar ventana", "Close window")).setOnMenuItemClickListener(x -> {
             Inicio.peticionAgente(ctx, "cerrar " + i.paquete, r -> despues(), null);
             return true;
@@ -420,6 +454,119 @@ final class Barra {
 
     static String textoAncla(boolean anclada) {
         return anclada ? Idioma.t("Desanclar de la barra de tareas", "Unpin from taskbar") : Idioma.t("Anclar a la barra de tareas", "Pin to taskbar");
+    }
+
+    // ---------- vista previa al pasar el ratón por una app abierta (punto 7) ----------
+
+    android.widget.PopupWindow previa;
+    Boton previaDe, sobre;   // la de la vista previa y la que tiene el puntero encima
+    ImageView previaImg;
+    long minisPedidas;
+    final Runnable mostrar = this::mostrarPrevia, ocultar = this::quitarPrevia;
+
+    /** El puntero entra o sale de un botón de app: a los 400 ms la vista previa (como Windows); con una ya abierta cambia al
+     *  momento. Al salir se espera un poco: el puntero puede ir del botón a la vista previa. */
+    void sobreApp(Boton b) {
+        if (!b.encima && b != sobre) return;   // al pasar de un botón a otro Android manda la entrada del nuevo antes que la salida del viejo
+        Paneles.HILO.removeCallbacks(mostrar);
+        Paneles.HILO.removeCallbacks(ocultar);
+        sobre = b.encima ? b : null;
+        if (sobre == null) Paneles.HILO.postDelayed(ocultar, 300);
+        else if (b.icono.tarea < 0) quitarPrevia();   // solo las abiertas
+        else Paneles.HILO.postDelayed(mostrar, previa != null ? 0 : 400);
+    }
+
+    void mostrarPrevia() {
+        Boton b = sobre;
+        if (b == null || b == previaDe || yo != this || !b.isAttachedToWindow() || b.icono.tarea < 0) return;
+        quitarPrevia();
+        String pkg = b.icono.paquete;
+        LinearLayout t = new LinearLayout(Paneles.ventanasSinOcultar(p.ctx)) {   // PopupWindow toma su WindowManager de aquí: visible con Ajustes delante
+            @Override public boolean dispatchHoverEvent(MotionEvent e) {   // aquí no cuenta pasar a la ✕ (un hijo): solo entrar y salir de la tarjeta
+                if (e.getActionMasked() == MotionEvent.ACTION_HOVER_ENTER) Paneles.HILO.removeCallbacks(ocultar);
+                else if (e.getActionMasked() == MotionEvent.ACTION_HOVER_EXIT) Paneles.HILO.postDelayed(ocultar, 300);
+                return super.dispatchHoverEvent(e);
+            }
+        };
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setPadding(p.dp(8), p.dp(4), p.dp(4), p.dp(8));
+        t.setBackground(p.fondo(FONDO, Paneles.BORDE, Fluent.CONTENEDOR));
+        LinearLayout cab = new LinearLayout(p.ctx);
+        cab.setGravity(Gravity.CENTER_VERTICAL);
+        Drawable icono = p.iconoPaquete(pkg);
+        ImageView ic = new ImageView(p.ctx);
+        ic.setImageDrawable(copia(icono));
+        cab.addView(ic, new LinearLayout.LayoutParams(p.dp(16), p.dp(16)));
+        TextView n = p.texto(p.etiqueta(pkg), 12, false, Color.WHITE);
+        n.setSingleLine(true);
+        n.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        n.setMaxWidth(p.dp(176));   // nombre largo: "…", la tarjeta no pasa del ancho de la miniatura
+        cab.addView(n, p.margen(p.dp(8), 0, 0, 0, 1));
+        Boton cerrar = boton(x -> { quitarPrevia(); Inicio.peticionAgente(ctx, "cerrar " + pkg, r -> despues(), null); }, null);
+        ImageView xi = new ImageView(p.ctx);
+        xi.setImageDrawable(p.icono("ic_close", Color.WHITE));
+        cerrar.addView(xi, new FrameLayout.LayoutParams(p.dp(14), p.dp(14), Gravity.CENTER));
+        cerrar.setTooltipText(Idioma.t("Cerrar ventana", "Close window"));
+        cerrar.setContentDescription(Idioma.t("Cerrar ventana", "Close window"));
+        cab.addView(cerrar, new LinearLayout.LayoutParams(p.dp(32), p.dp(32)));
+        t.addView(cab);
+        FrameLayout marco = new FrameLayout(p.ctx);
+        marco.setBackgroundColor(Paneles.colorDe(icono));   // mientras no hay miniatura (o la app no deja: FLAG_SECURE)
+        ImageView grande = new ImageView(p.ctx);
+        grande.setImageDrawable(copia(icono));
+        marco.addView(grande, new FrameLayout.LayoutParams(p.dp(48), p.dp(48), Gravity.CENTER));
+        ImageView mini = new ImageView(p.ctx);
+        mini.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        android.graphics.Bitmap bm = Paneles.miniaturas.get(pkg);
+        if (bm != null) mini.setImageBitmap(bm);
+        marco.addView(mini, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        Isla.redondear(marco, p.dp(Fluent.CONTROL));
+        t.addView(marco, p.margen(0, p.dp(2), p.dp(4), 0, 0, p.dp(224), p.dp(149)));   // 3:2, como la pantalla
+        t.setOnClickListener(x -> clic(b.icono));   // clic en la vista previa = clic en el botón (traer o minimizar)
+        t.setContentDescription(p.etiqueta(pkg));
+
+        android.widget.PopupWindow w = new android.widget.PopupWindow(t, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false);
+        w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        w.setElevation(p.dp(12));
+        w.setAnimationStyle(android.R.style.Animation_Toast);   // aparece y se va con un fundido, como en Windows
+        w.setIsLaidOutInScreen(true);   // coordenadas de pantalla aunque cuelgue de la barra
+        t.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int[] o = new int[2], r = new int[2];
+        b.getLocationOnScreen(o);
+        raiz.getLocationOnScreen(r);
+        int ancho = t.getMeasuredWidth(), x = o[0] + b.getWidth() / 2 - ancho / 2;
+        x = Math.max(p.dp(8), Math.min(x, raiz.getWidth() - ancho - p.dp(8)));
+        try { w.showAtLocation(b, Gravity.NO_GRAVITY, x, r[1] - t.getMeasuredHeight() - p.dp(8)); }
+        catch (RuntimeException e) { Log.w(TAG, "vista previa", e); return; }
+        previa = w; previaDe = b; previaImg = mini;
+        if (bm == null) leerMini(pkg);
+        long ahora = SystemClock.uptimeMillis();
+        if (ahora - minisPedidas < 2000) return;   // "minis" tarda ~1,6 s y comparte la cola del agente (S6): no en cada paso del puntero
+        minisPedidas = ahora;
+        Inicio.peticionAgente(ctx, "minis" + p.enDisco(Paneles.sinMarca(tareas)), m -> {
+            if (m.trim().isEmpty()) return;   // ninguna cambió
+            p.guardarMiniaturas(m, () -> true);   // a disco y a Recientes
+            if (previaDe != null) leerMini(previaDe.icono.paquete);   // el decodificador es de un hilo: lee después de escribir
+        }, null);
+    }
+
+    /** La miniatura guardada en disco (Paneles.guardarMiniaturas), fuera del hilo principal. */
+    void leerMini(String pkg) {
+        java.io.File f = new java.io.File(ctx.getFilesDir(), "mini_" + pkg + ".jpg");
+        Paneles.decodificador.execute(() -> {
+            android.graphics.BitmapFactory.Options op = new android.graphics.BitmapFactory.Options();
+            op.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
+            op.inSampleSize = 2;   // 864 px -> 432, de sobra para 224 dp
+            android.graphics.Bitmap bm = android.graphics.BitmapFactory.decodeFile(f.getPath(), op);
+            if (bm != null) Paneles.HILO.post(() -> { if (previaDe != null && previaDe.icono.paquete.equals(pkg)) previaImg.setImageBitmap(bm); });
+        });
+    }
+
+    void quitarPrevia() {
+        Paneles.HILO.removeCallbacks(mostrar);
+        Paneles.HILO.removeCallbacks(ocultar);
+        if (previa != null) previa.dismiss();
+        previa = null; previaDe = null; previaImg = null;
     }
 
     // ---------- botones ----------
@@ -440,9 +587,11 @@ final class Barra {
     Boton boton(View.OnClickListener clic, java.util.function.BiConsumer<View, MotionEvent> menu) {
         Boton b = new Boton(p.ctx, p.fondo(0x14FFFFFF, 0, Fluent.CONTROL));
         b.setOnHoverListener((v, e) -> {
+            if (pintando) return false;
             if (e.getActionMasked() == MotionEvent.ACTION_HOVER_ENTER || e.getActionMasked() == MotionEvent.ACTION_HOVER_EXIT) {
                 b.encima = e.getActionMasked() == MotionEvent.ACTION_HOVER_ENTER;
                 b.pintar();
+                if (b.icono != null) sobreApp(b);   // botón de una app: vista previa si está abierta
             }
             return false;
         });
@@ -459,5 +608,12 @@ final class Barra {
         });
         if (menu != null) b.setOnLongClickListener(v -> { menu.accept(v, null); return true; });
         return b;
+    }
+
+    public static void main(String[] x) {   // java -ea -cp "build_tandaBE/clases;android.jar" com.surfacedual.launcher.Barra
+        if (!conExplorador(List.of("a/.A", "b/.B"), "f/.F").equals(List.of("f/.F", "a/.A", "b/.B"))) throw new AssertionError("explorador el primero");
+        if (!conExplorador(List.of("a/.A", "f/.Vieja"), "f/.F").equals(List.of("f/.F", "a/.A"))) throw new AssertionError("ya anclado: se mueve, sin repetirse");
+        if (!conExplorador(List.of(), "f/.F").equals(List.of("f/.F"))) throw new AssertionError("sin ancladas");
+        System.out.println("Barra OK");
     }
 }

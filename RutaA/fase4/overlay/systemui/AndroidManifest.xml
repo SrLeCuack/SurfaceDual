@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RRO estático de SystemUI (versión 1.1.2, punto 5): botones de la barra de título del modo escritorio con los glifos finos de Windows 11.
+     SystemUI no declara <overlayable>: idmap2 deja a un overlay preinstalado cambiar cualquier recurso. Ver F7/plan/escritorio_112_tandaCD.md. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.surfacedual.overlay.systemui">
+    <overlay android:targetPackage="com.android.systemui" android:isStatic="true" android:priority="10" />
+    <application android:hasCode="false" />
+</manifest>

@@ -42,15 +42,20 @@ public class AWindows extends TileService {
                     new Thread(() -> {
                         try {
                             IslaOyente.alConectar(app);
-                            java.io.InputStream in = s.getInputStream();
+                            Hojas.pedirFondo(app);   // el fondo de Windows, si se sigue
+                            java.io.InputStream in = new java.io.BufferedInputStream(s.getInputStream(), 65536);   // el fondo trae ~1 MB: no una llamada al sistema por byte
                             StringBuilder l = new StringBuilder();
+                            int tope = 96;
                             for (int b; (b = in.read()) >= 0; ) {
-                                if (b != '\n') { if (l.length() < 96) l.append((char) b); continue; }   // tope: lo que sobra se corta y no casa ("wifi" con SSID de 32 bytes en hex: 78)
-                                if (l.indexOf("tiron ") == 0) Paneles.delVisor(app, l.toString());
+                                // tope: lo que sobra se corta y no casa ("wifi" con SSID de 32 bytes en hex: 78; "usuario" lleva la foto; "fondo", un trozo de 32 KB en base64)
+                                if (b != '\n') { if (l.length() == 8) tope = l.indexOf("usuario ") == 0 ? 11300 : l.indexOf("fondo ") == 0 ? 33000 : 96; if (l.length() < tope) l.append((char) b); continue; }
+                                if (tope == 33000) Hojas.fondoDelVisor(app, l.toString());   // primero: las otras comprobaciones recorrerían sus 32 KB
+                                else if (l.indexOf("tiron ") == 0) Paneles.delVisor(app, l.toString());
                                 else if (l.indexOf("tema ") == 0) Tema.delVisor(app, l.toString());
                                 else if (l.indexOf("wifi ") == 0) Paneles.wifiDelVisor(app, l.toString());
+                                else if (l.indexOf("usuario ") == 0) Paneles.usuarioDelVisor(app, l.toString());
                                 else IslaOyente.delVisor(l.toString());
-                                l.setLength(0);
+                                l.setLength(0); tope = 96;
                             }
                         } catch (Exception e) { }
                         if (visorVM == s) visorVM = null;

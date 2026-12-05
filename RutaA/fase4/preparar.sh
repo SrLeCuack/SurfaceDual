@@ -248,7 +248,7 @@ src = open(sys.argv[1], encoding='utf-8').read()
 pares = dict(re.findall(r"'([a-z0-9_.]+)':\s*'([^']*)'", src))
 pares.pop('boot_devices', None)
 pares.pop('selinux', None)   # imagen user: init lo ignora y SELinux queda en enforcing (medido 17/11); no aparentar otra cosa
-if os.environ.get('SD_GPU') in ('cpu', 'gpu'): pares['sd_gpu'] = os.environ['SD_GPU']   # 28/11: fuerza el modo de GPU (sonda); sin esto la sonda decide
+if os.environ.get('SD_GPU') in ('cpu', 'gpu', 'probar'): pares['sd_gpu'] = os.environ['SD_GPU']   # 28/11: fuerza el modo de GPU (sonda); probar = el Snapdragon X2 también prueba; sin esto la sonda decide
 pares.update({'boot_part_uuid': '58f96366-3c87-4bc2-add4-e423a556e2fd', 'fstab_suffix': 'hyperv', 'hardware': 'surfacedual',
               'verifiedbootstate': 'orange', 'console': 'ttyAMA0',
               'debug.sf.nobootanimation': '1'})   # sin animación: init.surfacedual.rc copia ro.boot.* a debug.sf.nobootanimation (lo que lee SurfaceFlinger)
@@ -325,7 +325,7 @@ dd if=$W/vendor_hv.erofs of=$A bs=4096 seek=$((VO / 4096)) conv=notrunc status=n
 # (RutaA/fase4/kernel_ashmem) ya no hace falta: con memfd sin memfd_class se rompían las colas FMQ del audio.
 # Offsets de super: RutaA/fase4/lp_particiones.py. Se genera una vez (caché en $W).
 SO=803209216; SMAX=142467072
-SEV=64   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
+SEV=65   # subir al cambiar surfacedual.rc, surfacedual_agente.dex o el overlay: obliga a regenerar la caché
 [ "$(cat $W/system_ext_hv.version 2>/dev/null)" = $SEV ] || rm -f $W/system_ext_hv.erofs
 if [ ! -f $W/system_ext_hv.erofs ]; then
   dd if=$A of=/tmp/se.erofs bs=1M iflag=skip_bytes,count_bytes skip=$SO count=$SMAX status=none
@@ -336,6 +336,8 @@ if [ ! -f $W/system_ext_hv.erofs ]; then
   rm -rf /tmp/se/priv-app/MultiDisplayProvider /tmp/se/priv-app/EmulatorRadioConfig /tmp/se/priv-app/CFSatelliteService
   # + adb por vsock (en Hyper-V no hay red de emulador): el host llega con AF_HYPERV (RutaA/fase4/host).
   # Rescue Party desactivado: ante caídas en bucle restaura de fábrica (mejor ver y arreglar la causa).
+  # Ventanas del modo escritorio al 60 % de la pantalla (1728x1152 px; AOSP 72 %): system_server y Shell leen la propiedad al cargar su clase
+  # (DesktopModeBoundsCalculator, DesktopModeUtils): en early-init, antes de zygote; si alguien guarda otro valor, load_persist_props lo repone después. No hay config_* (F7/plan/escritorio_112_tandaCD.md, S1).
   # Ajustes en dos paneles (0.f): Settings solo parte la pantalla con persist.settings.large_screen_opt.enabled
   # (ActivityEmbeddingUtils.SHOULD_ENABLE_LARGE_SCREEN_OPTIMIZATION, AOSP main; medido 16/11: isSettingsSplitSupported = false).
   # Memoria (29/11): swappiness 100 y page-cluster 0 (norma con zram: leer 1 página, sin lectura anticipada de swap); lmkd con el umbral PSI parcial de equipos de poca RAM (200 ms; AOSP lmkd.cpp: 70 normal, 200 low-ram).
@@ -351,7 +353,7 @@ if [ ! -f $W/system_ext_hv.erofs ]; then
   # rcu_expedited 0 al acabar el arranque: el modo expedito (rcupdate.rcu_expedited=1) interrumpe a todos los núcleos en cada periodo de gracia; en uso gasta batería.
   # Respaldo a los 90 s por si boot_completed no llega: surfacedual_rcu duerme y al pararse init lo escribe (shell y su transición desde init son los del servicio console de AOSP: sin reglas nuevas).
   # Agente con grupo shell: escribe sus temporales en /data/local/tmp (shell:shell 0771) sin CAP_DAC_OVERRIDE (SELinux 17/11).
-  printf 'on early-init\n    setprop persist.sys.disable_rescue true\n    setprop ro.lmk.psi_partial_stall_ms 200\n    setprop service.sf.prime_shader_cache 0\n\non boot\n    setprop persist.traced.enable 0\n    stop traced_probes\n    stop traced\n    write /sys/power/wake_lock surfacedual\n    write /proc/sys/vm/swappiness 100\n    write /proc/sys/vm/page-cluster 0\n    start surfacedual_rcu\n    setprop persist.settings.large_screen_opt.enabled true\n    setprop service.adb.listen_addrs vsock:5555\n    start adbd\n\nservice surfacedual_agente /system/bin/app_process /system_ext/framework Agente --escuchar 4449\n    class main\n    user root\n    group root shell\n    disabled\n    seclabel u:r:surfacedual_agente:s0\n    setenv CLASSPATH /system_ext/framework/surfacedual_agente.dex\n\non property:sys.boot_completed=1\n    start surfacedual_agente\n    write /sys/kernel/rcu_expedited 0\n    stop surfacedual_rcu\n\nservice surfacedual_rcu /system/bin/sh -c "sleep 90"\n    user shell\n    group shell\n    seclabel u:r:shell:s0\n    oneshot\n    disabled\n\non property:init.svc.surfacedual_rcu=stopped\n    write /sys/kernel/rcu_expedited 0\n\non post-fs-data\n    mkdir /data/misc/adb 02750 system shell\n    write /data/misc/adb/adb_keys ${ro.boot.qemu.adb.pubkey}\n    chown system shell /data/misc/adb/adb_keys\n    chmod 0640 /data/misc/adb/adb_keys\n' > /tmp/se/etc/init/surfacedual.rc
+  printf 'on early-init\n    setprop persist.sys.disable_rescue true\n    setprop persist.wm.debug.desktop_mode_initial_bounds_scale 60\n    setprop ro.lmk.psi_partial_stall_ms 200\n    setprop service.sf.prime_shader_cache 0\n\non boot\n    setprop persist.traced.enable 0\n    stop traced_probes\n    stop traced\n    write /sys/power/wake_lock surfacedual\n    write /proc/sys/vm/swappiness 100\n    write /proc/sys/vm/page-cluster 0\n    start surfacedual_rcu\n    setprop persist.settings.large_screen_opt.enabled true\n    setprop service.adb.listen_addrs vsock:5555\n    start adbd\n\nservice surfacedual_agente /system/bin/app_process /system_ext/framework Agente --escuchar 4449\n    class main\n    user root\n    group root shell\n    disabled\n    seclabel u:r:surfacedual_agente:s0\n    setenv CLASSPATH /system_ext/framework/surfacedual_agente.dex\n\non property:sys.boot_completed=1\n    start surfacedual_agente\n    write /sys/kernel/rcu_expedited 0\n    stop surfacedual_rcu\n\nservice surfacedual_rcu /system/bin/sh -c "sleep 90"\n    user shell\n    group shell\n    seclabel u:r:shell:s0\n    oneshot\n    disabled\n\non property:init.svc.surfacedual_rcu=stopped\n    write /sys/kernel/rcu_expedited 0\n\non post-fs-data\n    mkdir /data/misc/adb 02750 system shell\n    write /data/misc/adb/adb_keys ${ro.boot.qemu.adb.pubkey}\n    chown system shell /data/misc/adb/adb_keys\n    chmod 0640 /data/misc/adb/adb_keys\n' > /tmp/se/etc/init/surfacedual.rc
   # GWP_ASAN=1 (imagen de pruebas): GWP-ASan de bionic muestrea TODAS las asignaciones de este proceso (guarda páginas): el
   # tombstone de una escritura fuera de límites / uso tras liberar dice quién fue, no solo quién liberó. Propiedades de
   # libc (bionic gwp_asan_wrappers): sample_rate.<proceso>, process_sampling.<proceso>, max_allocs.<proceso>. Va antes del setfattr (sed -i recrea el archivo).
@@ -367,6 +369,9 @@ if [ ! -f $W/system_ext_hv.erofs ]; then
   mkdir -p /tmp/se/overlay /tmp/se/framework
   install -m 0644 "$F/overlay/SurfaceDualFramework.apk" /tmp/se/overlay/SurfaceDualFramework.apk
   setfattr -n security.selinux -v u:object_r:system_file:s0 /tmp/se/overlay /tmp/se/overlay/SurfaceDualFramework.apk
+  # RRO de SystemUI (1.1.2, punto 5): botones de la barra de título con los glifos de Windows 11. Estático: siempre puesto; "cmd overlay" no lo quita.
+  install -m 0644 "$F/overlay/SurfaceDualSystemUI.apk" /tmp/se/overlay/SurfaceDualSystemUI.apk
+  setfattr -n security.selinux -v u:object_r:system_file:s0 /tmp/se/overlay/SurfaceDualSystemUI.apk
   # Sondas de la reserva de 48 dp del modo escritorio (overlay/sondas, §14.1 del diseño): mutables y desactivadas de fábrica
   # (OverlayConfig de AOSP: sin entrada en config.xml, una mutable arranca apagada); solo actúan con `cmd overlay enable`.
   for o in "$F"/overlay/sondas/*.apk; do o=$(basename "$o" .apk); install -m 0644 "$F/overlay/sondas/$o.apk" /tmp/se/overlay/SurfaceDualSonda_$o.apk

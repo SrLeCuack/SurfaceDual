@@ -125,6 +125,7 @@ class Paneles {
         for (Hecho h : hechos.values()) quitar(h.raiz);
         hechos.clear();
         pintado = null;
+        tarjetasApps = null;   // no retiene la ventana de apps quitada
     }
 
     Paneles(Context c) {
@@ -281,6 +282,7 @@ class Paneles {
         // Nace oculta (ver mostrar): con superficie y alfa 0 (por omisión) o, con panel_vivo=0, INVISIBLE sin superficie.
         if (VIVO) { p.alpha = 0f; p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE; }
         else r.setVisibility(View.INVISIBLE);
+        Barra.sinOcultar(p);   // visibles con Ajustes de Android delante, como la barra (F7/plan/escritorio_112_tandaBE.md)
         try { wm.addView(r, p); } catch (RuntimeException e) { Log.w(TAG, "sin ventana", e); return null; }
         hechos.put(cual, h);
         if (Barra.yo != null) Barra.yo.alFrente();   // la barra sigue encima de los paneles (su velo no la tapa, como en Windows)
@@ -382,6 +384,7 @@ class Paneles {
     // ---------- ventana de apps (como el menú Inicio de Windows 11) ----------
 
     final List<Inicio.App> todasApps = new ArrayList<>(), vistaApps = new ArrayList<>();
+    Runnable tarjetasApps;   // rehace Anclado y las tarjetas de la ventana de apps si cambiaron sus apps o las ancladas
 
     /**
      * Ventanita flotante con todas las apps, encima de lo que haya (F7/plan/ventana_apps.md). La pide el visor (tres dedos,
@@ -394,7 +397,6 @@ class Paneles {
         int ancho = Math.min(dp(640), p[0] - dp(32)), alto = Math.max(dp(240), Math.min(dp(640), p[1] - barraEstado() - dp(160)));
         LinearLayout t = new LinearLayout(ctx);
         t.setOrientation(LinearLayout.VERTICAL);
-        t.setPadding(dp(24), dp(24), dp(16), dp(12));
         t.setBackground(new Vidrio.Placa(t, dp(Fluent.CONTENEDOR), 0xB31C1C21));
         t.setElevation(dp(24));
         t.setClickable(true);   // los toques dentro no llegan a la raíz (que cierra)
@@ -403,22 +405,44 @@ class Paneles {
         l.bottomMargin = base;
         raiz.addView(t, l);
         raiz.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);   // alternar() pide el foco: se lo queda el buscador
+        LinearLayout pie = fila();
         raiz.setOnApplyWindowInsetsListener((v, in) -> {   // teclado en pantalla: la tarjeta sube y encoge para no quedar debajo
             int ime = in.getInsets(android.view.WindowInsets.Type.ime()).bottom;
             l.bottomMargin = Math.max(base, ime + dp(12));
-            l.height = Math.min(alto, v.getHeight() > 0 ? Math.max(dp(160), v.getHeight() - l.bottomMargin - barraEstado() - dp(16)) : alto);
+            l.height = Math.min(alto, v.getHeight() > 0 ? Math.max(0, v.getHeight() - l.bottomMargin - barraEstado() - dp(16)) : alto);   // nunca por encima del hueco
+            pie.setVisibility(l.height < dp(300) ? View.GONE : View.VISIBLE);   // poco sitio: el buscador y la rejilla antes que el pie (Codex r2-r3)
             t.setLayoutParams(l);
             return in;
         });
 
+        // Como Inicio de Windows 11 (pedido del dueño 4/12): franja de arriba más oscura con el buscador en píldora, "Todo" con la
+        // rejilla y franja de abajo con el usuario y el botón de encendido. Sin Recomendado. 1.1.2 (F7/plan/escritorio_112_tandaA.md):
+        // Anclado, "Todo" por categorías y la tuerca de Ajustes.
+        int r8 = dp(Fluent.CONTENEDOR);
+        LinearLayout arriba = new LinearLayout(ctx);
+        arriba.setPadding(dp(32), dp(24), dp(32), dp(16));
+        GradientDrawable fa = new GradientDrawable();
+        fa.setColor(0x26000000);
+        fa.setCornerRadii(new float[]{r8, r8, r8, r8, 0, 0, 0, 0});
+        arriba.setBackground(fa);
+        t.addView(arriba, lleno(0));
+        FrameLayout pildora = new FrameLayout(ctx);
+        pildora.setBackground(fondo(0xCC1F1F1F, BORDE, 18));
+        arriba.addView(pildora, margen(0, 0, 0, 0, 1, ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
         LinearLayout barra = fila();
-        barra.setPadding(dp(12), 0, dp(8), 0);
-        barra.setBackground(fondo(0x0FFFFFFF, BORDE, Fluent.CONTROL));
+        barra.setPadding(dp(14), 0, dp(8), 0);
+        pildora.addView(barra, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        View raya = new View(ctx);   // subrayado de color con el foco, como el de Windows
+        GradientDrawable fr = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{Tema.acento, 0xFFB57BFF, 0xFFFF9F5A});
+        fr.setCornerRadius(dp(1));
+        raya.setBackground(fr);
+        pildora.addView(raya, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2), Gravity.BOTTOM));
         ImageView lupa = new ImageView(ctx);
         lupa.setImageDrawable(icono("ic_search", TEXTO2));
-        barra.addView(lupa, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        barra.addView(lupa, new LinearLayout.LayoutParams(dp(16), dp(16)));
         EditText b = new EditText(ctx);
-        b.setHint(Idioma.t("Buscar apps", "Search apps"));
+        b.setHint(Idioma.t("Buscar aplicaciones y configuraciones", "Search for apps and settings"));
+        b.setOnFocusChangeListener((v, f) -> raya.setVisibility(f ? View.VISIBLE : View.INVISIBLE));
         estilo(b, 14, false, Color.WHITE);
         b.setHintTextColor(TEXTO3);
         b.setSingleLine(true);
@@ -426,10 +450,143 @@ class Paneles {
         b.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         b.setPadding(dp(10), 0, dp(8), 0);
         barra.addView(b, margen(0, 0, 0, 0, 1, 0, ViewGroup.LayoutParams.MATCH_PARENT));
-        t.addView(barra, margen(0, 0, dp(8), 0, 0, ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
-        t.addView(texto(Idioma.t("Todas las apps", "All apps"), 14, true, Color.WHITE), margen(dp(4), dp(18), 0, dp(8)));
+        GridView g = rejilla(vistaApps, b, false);   // con búsqueda: la lista plana de resultados
+        g.setVisibility(View.GONE);
+        LinearLayout cats = new LinearLayout(ctx);   // sin búsqueda: Anclado y "Todo" por categorías
+        cats.setOrientation(LinearLayout.VERTICAL);
+        ScrollView sv = new ScrollView(ctx);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.addView(cats);
+        FrameLayout zona = new FrameLayout(ctx);
+        zona.addView(sv);
+        zona.addView(g);
+        t.addView(zona, margen(dp(24), 0, dp(24), dp(8), 1, ViewGroup.LayoutParams.MATCH_PARENT, 0));
 
-        GridView g = new GridView(ctx);
+        pie.setPadding(dp(32), 0, dp(24), 0);
+        GradientDrawable fp = new GradientDrawable();
+        fp.setColor(0x33000000);
+        fp.setCornerRadii(new float[]{0, 0, 0, 0, r8, r8, r8, r8});
+        pie.setBackground(fp);
+        ImageView foto = new ImageView(ctx);
+        foto.setBackground(fondo(0x33FFFFFF, 0, 16));
+        foto.setClipToOutline(true);   // la foto, en círculo (el contorno es el del fondo)
+        foto.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        pie.addView(foto, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        TextView nombre = texto("", 13, false, Color.WHITE);
+        nombre.setPadding(dp(12), 0, dp(12), 0);
+        pie.addView(nombre, peso());
+        ImageView tuerca = botonIcono("ic_settings_24dp", 40, v -> abrirAjustes(Settings.ACTION_SETTINGS));   // la tuerca, junto al encendido
+        tuerca.setContentDescription(Idioma.t("Configuración", "Settings"));
+        pie.addView(tuerca);
+        ImageView power = botonIcono("ic_lock_power_off", 40, this::menuEncendido);
+        power.setContentDescription(Idioma.t("Inicio/Apagado", "Power"));
+        pie.addView(power);
+        t.addView(pie, margen(0, 0, 0, 0, 0, ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
+
+        Drawable engrane = icono("ic_settings_24dp", Color.WHITE);
+        Runnable primera = () -> { if (g.getVisibility() == View.VISIBLE && !vistaApps.isEmpty()) abrirApp(vistaApps.get(0)); };   // sin búsqueda, nada (Windows)
+        b.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int c, int d) { }
+            @Override public void onTextChanged(CharSequence s, int a, int c, int d) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                String q = Inicio.normalizar(s.toString().trim());
+                vistaApps.clear();
+                int primeras = 0, ajustes = 0;
+                for (Inicio.App a : todasApps) {
+                    String n = Inicio.normalizar(a.nombre);
+                    if (q.isEmpty()) vistaApps.add(a);
+                    else if (n.startsWith(q) || n.contains(" " + q)) vistaApps.add(primeras++, a);   // mejor coincidencia primero, como Windows
+                    else if (n.contains(q)) vistaApps.add(a);
+                }
+                for (String[] a : q.isEmpty() ? new String[0][] : Inicio.AJUSTES) {   // también Ajustes de Android ("wifi", "pantalla"...): la lista del cajón
+                    String n = Idioma.t(a[0], a[3]);
+                    if (ajustes == 4 || a[2].equals("fondo") || !(Inicio.normalizar(n).contains(q) || Inicio.normalizar(a[1]).contains(q))) continue;   // fondo: hoja del inicio, no un intent
+                    Inicio.App x = new Inicio.App();   // comp null = ajuste; pkg = su acción
+                    x.nombre = n; x.pkg = a[2]; x.icono = engrane;
+                    vistaApps.add(x); ajustes++;
+                }
+                ((BaseAdapter) g.getAdapter()).notifyDataSetChanged();
+                g.setSelection(0);
+                g.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
+                sv.setVisibility(q.isEmpty() ? View.VISIBLE : View.GONE);
+            }
+        });
+        b.setOnEditorActionListener((v, accion, e) -> {   // Intro abre la primera, como Inicio de Windows (una vez: llega al bajar la tecla)
+            if (e == null || e.getAction() == KeyEvent.ACTION_DOWN) primera.run();
+            return true;
+        });
+        b.setOnKeyListener((v, k, e) -> {   // flecha abajo: a los resultados (sin búsqueda, Android baja a la primera tarjeta)
+            if (k != KeyEvent.KEYCODE_DPAD_DOWN || vistaApps.isEmpty() || g.getVisibility() != View.VISIBLE) return false;
+            if (e.getAction() == KeyEvent.ACTION_DOWN) { g.requestFocus(); g.setSelection(0); }
+            return true;
+        });
+        List<Object> hechas = new ArrayList<>();   // con qué apps y ancladas se armaron estas tarjetas (null las separa)
+        tarjetasApps = () -> {
+            Inicio ini = Inicio.instancia;
+            List<Inicio.App> anc = new ArrayList<>();
+            if (ini != null) for (String c : ini.ancladasInicio()) { Inicio.App a = ini.anclada(c); if (a != null) anc.add(a); }   // desinstaladas fuera
+            List<Object> firma = new ArrayList<>(todasApps); firma.add(null); firma.addAll(anc);   // las mismas apps (objetos) y ancladas: no se rehace
+            if (!firma.equals(hechas)) { hechas.clear(); hechas.addAll(firma); categorias(cats, anc, b); }
+        };
+        armando.refrescar = () -> {   // cada apertura: la lista de ahora, sin búsqueda, arriba del todo
+            Bitmap f = fotoWindows();
+            if (f != null) { foto.setImageBitmap(f); foto.setPadding(0, 0, 0, 0); }
+            else { foto.setImageDrawable(icono("ic_account_circle", Color.WHITE)); int m = dp(4); foto.setPadding(m, m, m, m); }
+            nombre.setText(nombreUsuario());
+            b.post(b::requestFocus);   // escribir ya al abrir: tras abrir una app desde aquí, alternar() dejaba el foco fuera del buscador (4/12)
+            todasApps.clear();
+            Inicio ini = Inicio.instancia;
+            if (ini != null) todasApps.addAll(Orden.aplanar(ini.itemsCajon, ini.visibles));
+            tarjetasApps.run();
+            if (b.length() > 0) b.setText("");   // afterTextChanged esconde la rejilla de resultados
+            sv.scrollTo(0, 0);
+        };
+        entrar(t, dp(24), 1f, 0, Fluent.RAPIDO);
+        tarjeta = t;
+        salidaY = dp(24);
+    }
+
+    /** Sin búsqueda, como Inicio de Windows 11: "Anclado" (si hay) y "Todo" con una tarjeta por grupo de Categorias (las
+     *  vacías no salen). Cada app, en el orden del cajón. */
+    void categorias(LinearLayout cats, List<Inicio.App> anc, EditText b) {
+        cats.removeAllViews();
+        if (!anc.isEmpty()) { cats.addView(titulo(Idioma.t("Anclado", "Pinned"))); cats.addView(rejilla(anc, b, true)); }
+        cats.addView(titulo(Idioma.t("Todo", "All")));
+        List<List<Inicio.App>> grupos = new ArrayList<>();
+        for (String[] n : Categorias.GRUPOS) grupos.add(new ArrayList<>());
+        for (Inicio.App a : todasApps) grupos.get(a.grupo).add(a);
+        for (int i = 0; i < grupos.size(); i++) {
+            if (grupos.get(i).isEmpty()) continue;
+            LinearLayout c = new LinearLayout(ctx);
+            c.setOrientation(LinearLayout.VERTICAL);
+            c.setPadding(0, dp(12), 0, dp(4));
+            c.setBackground(fondo(SUPERFICIE, BORDE, Fluent.CONTENEDOR));
+            TextView n = texto(Idioma.t(Categorias.GRUPOS[i][0], Categorias.GRUPOS[i][1]), 13, true, TEXTO2);
+            n.setPadding(dp(14), 0, dp(14), 0);
+            c.addView(n);
+            c.addView(rejilla(grupos.get(i), b, true));
+            cats.addView(c, margen(0, 0, 0, dp(12), 0, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+    }
+
+    TextView titulo(String s) {
+        TextView t = texto(s, 14, true, Color.WHITE);
+        t.setPadding(dp(12), dp(16), 0, dp(8));
+        return t;
+    }
+
+    /** Tras anclar o desanclar de Inicio con la ventana de apps abierta: se ve ya, sin borrar la búsqueda. */
+    void refrescarApps() { if ("apps".equals(abierto) && tarjetasApps != null) tarjetasApps.run(); }
+
+    /**
+     * Una rejilla de la ventana de apps: la de resultados o, con entera (mide todas sus filas; desplaza el ScrollView), la de
+     * Anclado y la de cada tarjeta. Clic abre; mantener o clic derecho, el menú de la app; Intro abre la elegida; escribir busca.
+     */
+    GridView rejilla(List<Inicio.App> lista, EditText b, boolean entera) {
+        GridView g = !entera ? new GridView(ctx) : new GridView(ctx) {
+            @Override protected void onMeasure(int w, int h) { super.onMeasure(w, MeasureSpec.makeMeasureSpec(Integer.MAX_VALUE >> 2, MeasureSpec.AT_MOST)); }
+        };
         g.setNumColumns(GridView.AUTO_FIT);
         g.setColumnWidth(dp(96));
         g.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
@@ -439,8 +596,8 @@ class Paneles {
         g.setVerticalScrollBarEnabled(false);
         g.setOverScrollMode(View.OVER_SCROLL_NEVER);
         BaseAdapter ad = new BaseAdapter() {
-            @Override public int getCount() { return vistaApps.size(); }
-            @Override public Object getItem(int i) { return vistaApps.get(i); }
+            @Override public int getCount() { return lista.size(); }
+            @Override public Object getItem(int i) { return lista.get(i); }
             @Override public long getItemId(int i) { return i; }
             @Override public View getView(int i, View reciclada, ViewGroup padre) {
                 LinearLayout c = (LinearLayout) reciclada;
@@ -455,7 +612,7 @@ class Paneles {
                     c.setOnHoverListener((v, e) -> { sobre.setAlpha(e.getAction() == MotionEvent.ACTION_HOVER_EXIT ? 0 : 255); return false; });
                     c.addView(new ImageView(ctx), new LinearLayout.LayoutParams(dp(40), dp(40)));
                     c.setOnTouchListener((v, e) -> {   // clic derecho = el menú de la app del inicio, junto al cursor
-                        if (e.getActionMasked() != MotionEvent.ACTION_DOWN || (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) == 0 || Inicio.instancia == null) return false;
+                        if (e.getActionMasked() != MotionEvent.ACTION_DOWN || (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) == 0 || Inicio.instancia == null || ((Inicio.App) v.getTag()).comp == null) return false;
                         Inicio.instancia.menuDesde(v, (Inicio.App) v.getTag(), e, true);
                         return true;
                     });
@@ -465,7 +622,7 @@ class Paneles {
                     n.setEllipsize(TextUtils.TruncateAt.END);
                     c.addView(n, margen(0, dp(6), 0, 0, 0, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 }
-                Inicio.App a = vistaApps.get(i);
+                Inicio.App a = lista.get(i);
                 c.getBackground().setAlpha(0);   // reciclada: sin el hover de la app que mostraba antes
                 Drawable.ConstantState cs = a.icono.getConstantState();   // copia: un Drawable compartido con el inicio no puede tener dos tamaños
                 ((ImageView) c.getChildAt(0)).setImageDrawable(cs != null ? cs.newDrawable() : a.icono);
@@ -476,51 +633,78 @@ class Paneles {
             }
         };
         g.setAdapter(ad);
-        t.addView(g, margen(0, 0, 0, 0, 1, ViewGroup.LayoutParams.MATCH_PARENT, 0));
-
-        Runnable primera = () -> { if (!vistaApps.isEmpty()) abrirApp(vistaApps.get(0)); };
-        g.setOnItemClickListener((pa, v, i, id) -> abrirApp(vistaApps.get(i)));
-        g.setOnItemLongClickListener((pa, v, i, id) -> { if (Inicio.instancia == null) return false; Inicio.instancia.menuDesde(v, vistaApps.get(i), null, true); return true; });
-        b.addTextChangedListener(new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int c, int d) { }
-            @Override public void onTextChanged(CharSequence s, int a, int c, int d) { }
-            @Override public void afterTextChanged(android.text.Editable s) {
-                String q = Inicio.normalizar(s.toString().trim());
-                vistaApps.clear();
-                for (Inicio.App a : todasApps) if (q.isEmpty() || Inicio.normalizar(a.nombre).contains(q)) vistaApps.add(a);
-                ad.notifyDataSetChanged();
-                g.setSelection(0);
-            }
-        });
-        b.setOnEditorActionListener((v, accion, e) -> {   // Intro abre la primera, como Inicio de Windows (una vez: llega al bajar la tecla)
-            if (e == null || e.getAction() == KeyEvent.ACTION_DOWN) primera.run();
-            return true;
-        });
-        b.setOnKeyListener((v, k, e) -> {   // flecha abajo: a la rejilla
-            if (k != KeyEvent.KEYCODE_DPAD_DOWN || vistaApps.isEmpty()) return false;
-            if (e.getAction() == KeyEvent.ACTION_DOWN) { g.requestFocus(); g.setSelection(0); }
-            return true;
-        });
+        g.setOnItemClickListener((pa, v, i, id) -> abrirApp(lista.get(i)));
+        g.setOnItemLongClickListener((pa, v, i, id) -> { if (Inicio.instancia == null || lista.get(i).comp == null) return false; Inicio.instancia.menuDesde(v, lista.get(i), null, true); return true; });
         g.setOnKeyListener((v, k, e) -> {
             if (e.isPrintingKey() && !e.isCtrlPressed()) { b.requestFocus(); b.setSelection(b.length()); return b.dispatchKeyEvent(e); }   // escribir = buscar
             if (k != KeyEvent.KEYCODE_ENTER && k != KeyEvent.KEYCODE_NUMPAD_ENTER && k != KeyEvent.KEYCODE_DPAD_CENTER) return false;
             int i = g.getSelectedItemPosition();
-            if (e.getAction() == KeyEvent.ACTION_UP && i >= 0 && i < vistaApps.size()) abrirApp(vistaApps.get(i));
+            if (e.getAction() == KeyEvent.ACTION_UP && i >= 0 && i < lista.size()) abrirApp(lista.get(i));
             return true;
         });
-        armando.refrescar = () -> {   // cada apertura: la lista de ahora, sin búsqueda, arriba del todo
-            todasApps.clear();
-            Inicio ini = Inicio.instancia;
-            if (ini != null) todasApps.addAll(Orden.aplanar(ini.itemsCajon, ini.visibles));
-            if (b.length() > 0) b.setText(""); else { vistaApps.clear(); vistaApps.addAll(todasApps); ad.notifyDataSetChanged(); }
-            g.setSelection(0);
-        };
-        entrar(t, dp(24), 1f, 0, Fluent.RAPIDO);
-        tarjeta = t;
-        salidaY = dp(24);
+        if (entera) g.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> pa, View v, int i, long id) { if (v != null) v.requestRectangleOnScreen(new android.graphics.Rect(0, 0, v.getWidth(), v.getHeight())); }   // con flechas, el ScrollView sigue a la elegida
+            @Override public void onNothingSelected(android.widget.AdapterView<?> pa) { }
+        });
+        return g;
+    }
+
+    /** Botón de encendido del pie (como el de Inicio de Windows): las órdenes de siempre (botonEscritorio, AWindows.volver). */
+    void menuEncendido(View ancla) {
+        Inicio ini = Inicio.instancia;
+        if (ini == null) return;
+        android.widget.PopupMenu m = new android.widget.PopupMenu(ctx, ancla);   // ids distintos: mostrarMenu actúa por id
+        if (Barra.activa) m.getMenu().add(0, 1, 0, Idioma.t("Modo tableta", "Tablet mode")).setOnMenuItemClickListener(x -> {   // en tableta no hay a dónde volver
+            cerrar();
+            int anuncios = Barra.anuncios;   // un anuncio del agente posterior manda sobre esta respuesta
+            Inicio.peticionAgente(ctx, "escritorio off", r -> { if (Barra.anuncios == anuncios) Barra.modo(ctx, r.trim().equals("on")); }, () -> Toast.makeText(ctx, Idioma.t("No se pudo cambiar el modo escritorio", "Couldn't change desktop mode"), Toast.LENGTH_SHORT).show());
+            return true;
+        });
+        m.getMenu().add(0, 2, 0, Idioma.t("Suspender", "Sleep")).setOnMenuItemClickListener(x -> { cerrar(); AWindows.volver(ctx, false); return true; });
+        m.getMenu().add(0, 3, 0, Idioma.t("Apagar", "Shut down")).setOnMenuItemClickListener(x -> { cerrar(); AWindows.volver(ctx, true); return true; });
+        ini.tocando = false;   // menú con foco: Esc y clic fuera lo cierran
+        ini.mostrarMenu(m, ancla);
+    }
+
+    // Usuario del pie: el de Windows. El visor lo manda por 4445 al conectar: "usuario <nombre UTF-8 en hex> [<foto JPEG en base64>]".
+    // Datos personales: solo viajan Visor -> VM y quedan en las preferencias del launcher; nunca a registros.
+    static void usuarioDelVisor(Context c, String l) {
+        if (!l.matches("usuario (?:[0-9A-Fa-f]{2}){1,128}(?: [A-Za-z0-9+/]{4,11000}={0,2})?")) return;
+        String[] p = l.split(" ");
+        c.getSharedPreferences("usuario", Context.MODE_PRIVATE).edit().putString("nombre", p[1]).putString("foto", p.length > 2 ? p[2] : "").apply();
+    }
+
+    Bitmap fotoWin; String fotoDe = "";   // la foto ya decodificada y de qué texto salió
+    Bitmap fotoWindows() {
+        String f = ctx.getSharedPreferences("usuario", Context.MODE_PRIVATE).getString("foto", "");
+        if (!f.equals(fotoDe)) {
+            fotoDe = f; fotoWin = null;
+            try {
+                byte[] b = android.util.Base64.decode(f, android.util.Base64.DEFAULT);
+                BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(b, 0, b.length, o);
+                if (o.outWidth > 0 && o.outWidth <= 512 && o.outHeight > 0 && o.outHeight <= 512) fotoWin = BitmapFactory.decodeByteArray(b, 0, b.length);
+            }
+            catch (IllegalArgumentException e) { }
+        }
+        return fotoWin;
+    }
+
+    /** El nombre de la cuenta de Windows; sin él (visor viejo), el del usuario de Android. */
+    String nombreUsuario() {
+        String h = ctx.getSharedPreferences("usuario", Context.MODE_PRIVATE).getString("nombre", "");
+        if (!h.isEmpty()) {
+            byte[] b = new byte[h.length() / 2];
+            for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(h.substring(2 * i, 2 * i + 2), 16);
+            return new String(b, java.nio.charset.StandardCharsets.UTF_8);
+        }
+        try { String n = ctx.getSystemService(android.os.UserManager.class).getUserName(); if (n != null && !n.isEmpty()) return n; }
+        catch (RuntimeException e) { }   // sin permiso para leerlo
+        return Idioma.t("Usuario", "User");
     }
 
     void abrirApp(Inicio.App a) {
+        if (a.comp == null) { abrirAjustes(a.pkg); return; }   // un ajuste del buscador (abrirAjustes cierra la ventana)
         Inicio ini = Inicio.instancia;
         if (ini != null) ini.abrir(a);
         else try { ctx.startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(a.comp).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
@@ -550,9 +734,7 @@ class Paneles {
         cab.addView(botonIcono("ic_mode_edit", 40, v -> Toast.makeText(ctx, Idioma.t("Editar los ajustes rápidos: próximamente", "Editing quick settings: coming soon"), Toast.LENGTH_SHORT).show()));
         cab.addView(botonIcono("ic_lock_power_off", 40, v -> {
             cerrar();
-            AlertDialog d = AWindows.dialogo(ctx);
-            d.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
-            d.show();
+            superponer(AWindows.dialogo(ctx));
         }));
         cab.addView(botonIcono("ic_settings_24dp", 40, v -> abrirAjustes(Settings.ACTION_SETTINGS)));
         t.addView(cab, margen(0, 0, 0, dp(14)));
@@ -686,9 +868,7 @@ class Paneles {
         b.setContentDescription(Idioma.t("Cambiar a Windows", "Switch to Windows"));
         b.setOnClickListener(v -> {
             cerrar();
-            AlertDialog d = AWindows.dialogo(ctx);
-            d.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
-            d.show();
+            superponer(AWindows.dialogo(ctx));
         });
         return b;
     }
@@ -839,9 +1019,8 @@ class Paneles {
         AlertDialog d = dialogoWifi = new AlertDialog.Builder(ctx).setTitle("Wi-Fi").setView(sv)
                 .setNeutralButton(Idioma.t("Abrir redes de Windows", "Open in Windows"), (x, w) -> alVisor("wifi panel", true))
                 .setPositiveButton(Idioma.t("Cerrar", "Close"), null).create();
-        d.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
         d.setOnDismissListener(x -> { if (dialogoWifi == d) { dialogoWifi = null; listaWifi = null; } });
-        d.show();
+        superponer(d);
         pintarWifi();
         alVisor("wifi buscar", true);   // lo que Windows ya sabe, al momento; y busca de nuevo
         for (int ms : new int[] { 3500, 7000 }) HILO.postDelayed(() -> { if (dialogoWifi == d) alVisor("wifi lista", false); }, ms);   // lo encontrado en esa búsqueda (Windows tarda hasta ~4 s)
@@ -1588,6 +1767,33 @@ class Paneles {
             ActivityOptions o = ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
             pi.send(ctx, 0, null, null, null, null, o.toBundle());
         } catch (PendingIntent.CanceledException e) { Log.w(TAG, "aviso vencido", e); }
+    }
+
+    /**
+     * Contexto cuyas ventanas nuevas salen con Barra.sinOcultar: los menús (PopupWindow) colgados de la ventana de apps o de la
+     * barra. Una ventana hija de una superposición se oculta con Ajustes delante si no lleva su propia marca: WMS mira sus
+     * atributos al añadirla (WindowState.setForceHideNonSystemOverlayWindowIfNeeded, android-17.0.0_r1).
+     */
+    static Context ventanasSinOcultar(Context c) {
+        WindowManager real = c.getSystemService(WindowManager.class);
+        Object wm = java.lang.reflect.Proxy.newProxyInstance(WindowManager.class.getClassLoader(), new Class<?>[] { WindowManager.class }, (o, m, a) -> {
+            if (m.getName().equals("addView") && a[1] instanceof WindowManager.LayoutParams) Barra.sinOcultar((WindowManager.LayoutParams) a[1]);
+            try { return m.invoke(real, a); } catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause(); }
+        });
+        return new android.content.ContextWrapper(c) {
+            @Override public Object getSystemService(String n) { return Context.WINDOW_SERVICE.equals(n) ? wm : super.getSystemService(n); }
+        };
+    }
+
+    /** Diálogo en ventana superpuesta: encima de la barra, de los paneles y de las ventanas del escritorio. */
+    static void superponer(AlertDialog d) {
+        if (Settings.canDrawOverlays(d.getContext())) {
+            WindowManager.LayoutParams lp = d.getWindow().getAttributes();
+            lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+            Barra.sinOcultar(lp);   // también sobre Ajustes de Android, como la ventana de apps desde la que se pide
+            d.getWindow().setAttributes(lp);
+        }
+        d.show();
     }
 
     void abrirAjustes(String accion) {

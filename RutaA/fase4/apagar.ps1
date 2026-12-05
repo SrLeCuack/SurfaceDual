@@ -23,10 +23,13 @@ if ($vm.State -eq 'Paused') { Resume-VM -Name $n -ErrorAction SilentlyContinue -
 $pedido = Get-Date
 function Reencendida { $v = Get-VM -Name $n; $v.State -eq 'Running' -and $v.Uptime -gt [TimeSpan]::Zero -and $v.Uptime -lt ((Get-Date) - $pedido) }
 $mac = (Get-VMNetworkAdapter -VMName $n -ErrorAction SilentlyContinue | Select-Object -First 1).MacAddress -replace '(..)(?!$)', '$1-'
-$ip = if ($mac) { (Get-NetNeighbor -LinkLayerAddress $mac -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress }
+# Todas las IP con su MAC: al reiniciar la VM toma otra y el Default Switch deja la vieja como permanente (ip_vm_duplicada.md).
+$ips = if ($mac) { @(Get-NetNeighbor -LinkLayerAddress $mac -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress }
 $enviado = $false
-if ($ip -and (Get-VM -Name $n).State -eq 'Running') {
-  try { $t = New-Object Net.Sockets.TcpClient; if ($t.ConnectAsync($ip, 4449).Wait(2000)) { $b = [Text.Encoding]::ASCII.GetBytes("apagar ya`n"); $t.GetStream().Write($b, 0, $b.Length); Start-Sleep -Milliseconds 300; $enviado = $true }; $t.Close() } catch { }
+foreach ($ip in $ips) {
+  if ($enviado -or (Get-VM -Name $n).State -ne 'Running') { break }
+  $t = New-Object Net.Sockets.TcpClient
+  try { if ($t.ConnectAsync($ip, 4449).Wait(2000)) { $b = [Text.Encoding]::ASCII.GetBytes("apagar ya`n"); $t.GetStream().Write($b, 0, $b.Length); Start-Sleep -Milliseconds 300; $enviado = $true } } catch { } finally { $t.Close() }
 }
 if ($enviado) {   # sin agente que escuche no se esperan 30 s en balde (revisión Gemini)
   for ($s = 0; $s -lt 30 -and (Get-VM -Name $n).State -ne 'Off' -and -not (Reencendida); $s++) { Start-Sleep 1 }
