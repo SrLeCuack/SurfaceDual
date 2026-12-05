@@ -600,7 +600,8 @@ class VisorVM : Form
     {
         enFrente = true; if (ControlesCompartidos.Lectura) ThreadPool.QueueUserWorkItem(_ => Silencioso());
         Gancho(true); teclas.Entrar(GetAsyncKeyState(0x5B) < 0, GetAsyncKeyState(0x5C) < 0);
-        if (tabVuelta) { tabVuelta = false; teclas.TabPulsado = true; }   // Win+Tab desde Windows: la repetición de ese Tab no debe devolver a Windows GestosWindows(false); Despertar(); Invalidate(); base.OnActivated(e);
+        if (tabVuelta) { tabVuelta = false; teclas.TabPulsado = true; }   // Win+Tab desde Windows: la repetición de ese Tab no debe devolver a Windows
+        GestosWindows(false); Despertar(); Invalidate(); base.OnActivated(e);
         if (trackpad == null) trackpad = new GestoTrackpad(o => { try { BeginInvoke((Action)(() => TresDedos(o))); } catch (InvalidOperationException) { } });
         trackpad.Activar(true);
         if (diferido == null) { diferido = new System.Windows.Forms.Timer { Interval = 150 }; diferido.Tick += (s, a) => { diferido.Stop(); if (enFrente && !pausada) Pantalla120(true); }; }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Franja de todo el ancho (1440 dp) y 48 dp de alto, pegada abajo (@bottom delante: la ruta que sigue se mide desde abajo al centro, CutoutSpecification de AOSP). -->
+    <string name="config_mainBuiltInDisplayCutout" translatable="false">@bottom M -720,-48 L 720,-48 L 720,0 L -720,0 Z @dp</string>
+    <bool name="config_fillMainBuiltInDisplayCutout">false</bool>
+    <bool name="config_maskMainBuiltInDisplayCutout">false</bool>
+</resources>

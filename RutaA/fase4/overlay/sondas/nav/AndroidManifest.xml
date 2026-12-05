@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sonda (d) del modo escritorio (F7/plan/modo_escritorio_diseno.md §14.1): barra de navegación de SystemUI para reservar la
+     franja de abajo. Mutable y DESACTIVADA de fábrica: sin efecto hasta `cmd overlay enable` + reiniciar Android. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.surfacedual.overlay.sondanav">
+    <overlay android:targetPackage="android" android:isStatic="false" android:priority="20" />
+    <application android:hasCode="false" />
+</manifest>
