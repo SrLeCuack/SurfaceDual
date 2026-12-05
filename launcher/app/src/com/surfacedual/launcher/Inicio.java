@@ -1049,7 +1049,8 @@ public class Inicio extends Activity {
         if (!enCajon && carpeta != null) t.addView(filaMenu(ico("ic_menu_revert"), Idioma.t("Sacar de la carpeta", "Remove from folder"), false, x -> { cerrar.run(); sacar(a); }));
         t.addView(filaMenu(ico("ic_more_items"), Idioma.t("Abrir en pantalla dividida", "Open in split screen"), false, x -> { cerrar.run(); dividir(a); }));
         boolean enDock = dock().contains(a.pkg);
-        t.addView(filaMenu(ico(enDock ? "ic_menu_close_clear_cancel" : "ic_menu_add"), enDock ? Idioma.t("Quitar del dock", "Remove from dock") : Idioma.t("Fijar en el dock", "Pin to dock"), false, x -> {
+        // En modo escritorio el dock no se ve: solo "Anclar a la barra de tareas", como Windows (dueño, 5/12/2026)
+        if (Barra.yo == null) t.addView(filaMenu(ico(enDock ? "ic_menu_close_clear_cancel" : "ic_menu_add"), enDock ? Idioma.t("Quitar del dock", "Remove from dock") : Idioma.t("Fijar en el dock", "Pin to dock"), false, x -> {
             cerrar.run();
             List<String> d = dock();
             if (enDock) d.remove(a.pkg); else d.add(a.pkg);

@@ -547,27 +547,130 @@ class Paneles {
         salidaY = dp(24);
     }
 
-    /** Sin búsqueda, como Inicio de Windows 11: "Anclado" (si hay) y "Todo" con una tarjeta por grupo de Categorias (las
-     *  vacías no salen). Cada app, en el orden del cajón. */
+    /** Sin búsqueda, como Inicio de Windows 11: "Anclado" (si hay) y "Todo" con una tarjeta por grupo (Categorias.tarjetas: las de
+     *  Categorias con apps y las del dueño). Cada app, en el orden del cajón. Con ratón: arrastrar una app a otra tarjeta la deja
+     *  allí; clic derecho en "Todo" o en una tarjeta, "Nuevo grupo" (y "Eliminar grupo" en las suyas). Dueño, 5/12/2026. */
     void categorias(LinearLayout cats, List<Inicio.App> anc, EditText b) {
         cats.removeAllViews();
         if (!anc.isEmpty()) { cats.addView(titulo(Idioma.t("Anclado", "Pinned"))); cats.addView(rejilla(anc, b, true)); }
-        cats.addView(titulo(Idioma.t("Todo", "All")));
-        List<List<Inicio.App>> grupos = new ArrayList<>();
-        for (String[] n : Categorias.GRUPOS) grupos.add(new ArrayList<>());
-        for (Inicio.App a : todasApps) grupos.get(a.grupo).add(a);
-        for (int i = 0; i < grupos.size(); i++) {
-            if (grupos.get(i).isEmpty()) continue;
+        Runnable rehacer = () -> categorias(cats, anc, b);
+        TextView todo = titulo(Idioma.t("Todo", "All"));
+        menuGrupo(todo, null, rehacer);
+        cats.addView(todo);
+        android.content.SharedPreferences gp = ctx.getSharedPreferences("grupos", Context.MODE_PRIVATE);
+        int[] gr = new int[todasApps.size()];
+        String[] mv = new String[gr.length];
+        for (int i = 0; i < gr.length; i++) { gr[i] = todasApps.get(i).grupo; mv[i] = gp.getString("app:" + todasApps.get(i).pkg, null); }
+        int slop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        for (Map.Entry<String, List<Integer>> t : Categorias.tarjetas(gr, mv, nombresGrupos(gp)).entrySet()) {
+            String clave = t.getKey();
+            List<Inicio.App> apps = new ArrayList<>();
+            for (int i : t.getValue()) apps.add(todasApps.get(i));
             LinearLayout c = new LinearLayout(ctx);
             c.setOrientation(LinearLayout.VERTICAL);
             c.setPadding(0, dp(12), 0, dp(4));
             c.setBackground(fondo(SUPERFICIE, BORDE, Fluent.CONTENEDOR));
-            TextView n = texto(Idioma.t(Categorias.GRUPOS[i][0], Categorias.GRUPOS[i][1]), 13, true, TEXTO2);
+            String[] g0 = clave.startsWith("#") ? Categorias.GRUPOS[Integer.parseInt(clave.substring(1))] : new String[]{ clave, clave };
+            TextView n = texto(Idioma.t(g0[0], g0[1]), 13, true, TEXTO2);
             n.setPadding(dp(14), 0, dp(14), 0);
+            menuGrupo(n, clave, rehacer);
             c.addView(n);
-            c.addView(rejilla(grupos.get(i), b, true));
+            if (apps.isEmpty()) {
+                TextView v = texto(Idioma.t("Arrastra apps aquí", "Drag apps here"), 12, false, TEXTO3);
+                v.setPadding(dp(14), dp(12), dp(14), dp(12));
+                c.addView(v);
+            }
+            GridView g = rejilla(apps, b, true);
+            boolean[] arrastre = {false};
+            float[] d = new float[2];
+            g.setOnTouchListener((v, e) -> {   // las celdas no se quedan el toque: aquí llega todo lo que no sea su clic derecho
+                boolean raton = e.isFromSource(android.view.InputDevice.SOURCE_MOUSE);
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) g.setLongClickable(!raton);   // mantener con el ratón arrastra, no abre el menú (Windows)
+                if (!raton) return false;   // con el dedo: mantener = menú, deslizar = desplazar
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    d[0] = e.getX(); d[1] = e.getY(); arrastre[0] = false;
+                    if ((e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) { mostrarMenuGrupo(v, clave, rehacer); return true; }   // hueco de la tarjeta
+                    v.getParent().requestDisallowInterceptTouchEvent(true);   // el ScrollView no se lleva el arrastre (con ratón, la rueda desplaza)
+                    return false;
+                }
+                int pos = g.pointToPosition((int) d[0], (int) d[1]);
+                if (e.getActionMasked() != MotionEvent.ACTION_MOVE || arrastre[0] || pos < 0 || Math.hypot(e.getX() - d[0], e.getY() - d[1]) < slop) return arrastre[0];
+                arrastre[0] = true;
+                MotionEvent x = MotionEvent.obtain(e); x.setAction(MotionEvent.ACTION_CANCEL); g.onTouchEvent(x); x.recycle();   // sin clic al soltar
+                View celda = g.getChildAt(pos - g.getFirstVisiblePosition());
+                celda.startDragAndDrop(null, new View.DragShadowBuilder(celda), new String[]{ apps.get(pos).pkg }, 0);   // String[]: el inicio solo atiende Inicio.App
+                return true;
+            });
+            c.addView(g);
+            c.setOnDragListener((v, e) -> {
+                if (!(e.getLocalState() instanceof String[])) return false;
+                switch (e.getAction()) {
+                    case android.view.DragEvent.ACTION_DRAG_ENTERED: v.setBackground(fondo(SUPERFICIE, Tema.acento, Fluent.CONTENEDOR)); break;
+                    case android.view.DragEvent.ACTION_DRAG_EXITED: case android.view.DragEvent.ACTION_DRAG_ENDED: v.setBackground(fondo(SUPERFICIE, BORDE, Fluent.CONTENEDOR)); break;
+                    case android.view.DragEvent.ACTION_DROP:
+                        String pkg = ((String[]) e.getLocalState())[0];
+                        boolean suya = false;   // vuelve a su grupo de siempre: se olvida (si cambian las reglas, la sigue)
+                        for (Inicio.App a : todasApps) if (a.pkg.equals(pkg) && clave.equals("#" + a.grupo)) suya = true;
+                        if (suya) gp.edit().remove("app:" + pkg).apply(); else gp.edit().putString("app:" + pkg, clave).apply();
+                        v.post(rehacer);
+                        break;
+                }
+                return true;
+            });
             cats.addView(c, margen(0, 0, 0, dp(12), 0, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+    }
+
+    /** Clic derecho (o mantener con el dedo) en un título de "Todo": el menú de grupos. */
+    void menuGrupo(TextView t, String clave, Runnable rehacer) {
+        t.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() != MotionEvent.ACTION_DOWN || (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) == 0) return false;
+            mostrarMenuGrupo(v, clave, rehacer);
+            return true;
+        });
+        t.setOnLongClickListener(v -> { mostrarMenuGrupo(v, clave, rehacer); return true; });
+    }
+
+    /** Los grupos del dueño, uno por línea (Anclas.leer no vale: corta en "/"). */
+    static List<String> nombresGrupos(android.content.SharedPreferences gp) {
+        List<String> l = new ArrayList<>();
+        for (String n : gp.getString("nombres", "").split("\n")) if (!n.isEmpty() && !l.contains(n)) l.add(n);
+        return l;
+    }
+
+    void mostrarMenuGrupo(View ancla, String clave, Runnable rehacer) {
+        android.content.SharedPreferences gp = ctx.getSharedPreferences("grupos", Context.MODE_PRIVATE);
+        List<String> suyas = nombresGrupos(gp);
+        android.widget.PopupMenu m = new android.widget.PopupMenu(ctx, ancla);
+        m.getMenu().add(0, 1, 0, Idioma.t("Nuevo grupo", "New group")).setOnMenuItemClickListener(x -> {
+            EditText e = new EditText(ctx);
+            e.setSingleLine();
+            AlertDialog d = new AlertDialog.Builder(ctx).setTitle(Idioma.t("Nombre del grupo", "Group name"))
+                    .setPositiveButton(Idioma.t("Aceptar", "OK"), (di, i) -> {
+                        String n = e.getText().toString().replace("\n", " ").replaceFirst("^[#\\s]+", "").trim();   // "#" es de las claves de Categorias
+                        List<String> l = nombresGrupos(gp);
+                        if (n.isEmpty() || l.contains(n)) return;
+                        l.add(n);
+                        gp.edit().putString("nombres", String.join("\n", l)).apply();
+                        rehacer.run();
+                    })
+                    .setNegativeButton(Idioma.t("Cancelar", "Cancel"), null).create();
+            d.setView(e, dp(20), dp(8), dp(20), 0);   // con margen, como el resto de diálogos
+            superponer(d);
+            return true;
+        });
+        if (clave != null && suyas.contains(clave)) m.getMenu().add(0, 2, 0, Idioma.t("Eliminar grupo", "Delete group")).setOnMenuItemClickListener(x -> {
+            suyas.remove(clave);
+            android.content.SharedPreferences.Editor ed = gp.edit().putString("nombres", String.join("\n", suyas));
+            for (Map.Entry<String, ?> en : gp.getAll().entrySet()) if (en.getKey().startsWith("app:") && clave.equals(en.getValue())) ed.remove(en.getKey());   // sus apps vuelven a su grupo
+            ed.apply();
+            rehacer.run();
+            return true;
+        });
+        Inicio ini = Inicio.instancia;
+        if (ini == null) { m.show(); return; }
+        ini.tocando = false;   // menú con foco: Esc y clic fuera lo cierran
+        ini.mostrarMenu(m, ancla);
     }
 
     TextView titulo(String s) {
@@ -818,9 +921,8 @@ class Paneles {
         barras.addView(volumen, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
         t.addView(barras, lleno(dp(10)));
 
-        // Al abrir (la ventana ya está hecha) solo se leen los estados; la fila de música se rehace solo si cambió la app.
+        // Al abrir (la ventana ya está hecha) solo se leen los estados y se rehace la fila de música.
         View[] media = {null};
-        MediaController[] mcVisto = {null};
         armando.refrescar = () -> {
             android.net.NetworkCapabilities nc = cm == null ? null : cm.getNetworkCapabilities(cm.getActiveNetwork());
             w.conectado = nc != null && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
@@ -841,13 +943,10 @@ class Paneles {
             // En silencio Android informa volumen 0: se deja el deslizador donde estaba.
             if (!am.isStreamMute(AudioManager.STREAM_MUSIC)) volumen.poner(am.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) max);
             bocina[0].run();
-            MediaController mc = IslaOyente.activo == null ? null : IslaOyente.activo.controladorActual;
-            if (mc != mcVisto[0]) {
-                mcVisto[0] = mc;
-                if (media[0] != null) t.removeView(media[0]);
-                media[0] = mc == null ? null : filaMedia(mc);
-                if (media[0] != null) t.addView(media[0], lleno(dp(10)));
-            }
+            MediaController mc = IslaOyente.activo == null ? null : IslaOyente.activo.musica();
+            if (media[0] != null) t.removeView(media[0]);   // rehecha en cada apertura: filaMedia lee título y estado una vez (Codex r2)
+            media[0] = mc == null ? null : filaMedia(mc);
+            if (media[0] != null) t.addView(media[0], lleno(dp(10)));
         };
     }
 

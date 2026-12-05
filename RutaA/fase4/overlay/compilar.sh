@@ -7,7 +7,7 @@ cd "$(dirname "$0")"; H=$(realpath ../../../herramientas); BT=$(ls -d $H/sdk/bui
 compilar() {   # <carpeta con AndroidManifest.xml y res> <apk de salida>
   local B=build; rm -rf $B; mkdir $B
   "$BT/aapt2.exe" compile --dir "$1/res" -o $B/res.zip
-  "$BT/aapt2.exe" link -o $B/base.apk --manifest "$1/AndroidManifest.xml" -I "$AJ" --min-sdk-version 34 --target-sdk-version 36 $B/res.zip
+  "$BT/aapt2.exe" link -o $B/base.apk --manifest "$1/AndroidManifest.xml" -I "$AJ" --min-sdk-version 34 --target-sdk-version 36 --no-resource-deduping $B/res.zip   # sin deduplicar: un overlay necesita repetir en values-land lo que el destino define ahí (5/12)
   "$BT/zipalign.exe" -f -p 4 $B/base.apk $B/alineado.apk
   cmd //c "$(cygpath -w $BT/apksigner.bat)" sign --ks "$(cygpath -w $H/debug.keystore)" --ks-pass pass:android \
     --out "$(cygpath -w "$2")" "$(cygpath -w $B/alineado.apk)"

@@ -9,4 +9,16 @@
     <string name="config_defaultContextualSearchPackageName">com.google.android.googlequicksearchbox</string>
     <!-- "Boca abajo apaga la pantalla" leía el acelerómetro cada 200 ms (gasto continuo); el giro va por la orientación de Windows. -->
     <bool name="config_flipToScreenOffEnabled">false</bool>
+    <!-- Modo escritorio (F7/plan/modo_escritorio_diseno.md D1): encendido legítimo de AOSP, no por ajustes de depuración.
+         Medido 3/12: el sistema ya traía isDesktopModeSupported=true (overlay de Google), pero canInternalDisplayHostDesktops=false
+         y maxDesktopWindowingActiveTasks=0 (sin tope). enterDesktopByDefaultOnFreeformDisplay se queda en false (ya lo es): el
+         escritorio solo cuando el dueño lo pide. Tope 6: las ventanas más viejas se minimizan solas (menos superficies: batería). -->
+    <bool name="config_isDesktopModeSupported">true</bool>
+    <bool name="config_canInternalDisplayHostDesktops">true</bool>
+    <integer name="config_maxDesktopWindowingActiveTasks">6</integer>
+    <!-- Nuestro inicio detrás de las ventanas (como el escritorio de Windows), no el fondo vacío de WMShell (decisión 3/12). -->
+    <bool name="config_showHomeBehindDesktop">true</bool>
+    <!-- Barra de título de las ventanas de 24 dp, la altura de la barra de estado (dueño, 5/12/2026); el diseño de 24 dp está en el
+         overlay de SystemUI (systemui/res/layout). Solo la usan las ventanas del modo escritorio. -->
+    <dimen name="desktop_view_default_header_height">24dp</dimen>
 </resources>

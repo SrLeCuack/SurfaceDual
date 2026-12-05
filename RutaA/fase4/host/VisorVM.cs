@@ -1258,7 +1258,7 @@ class VisorVM : Form
             Hide(); t("hide");             // Windows al frente al instante; OnDeactivate suelta teclas y vuelve al modo de pantalla del usuario
             Enlace.Mostrado(false); t("enlace");   // con la VM en pausa no se le encolan avisos
             ThreadPool.QueueUserWorkItem(_ => Silencioso());
-            estadosVm.Add(9);   // pausa: 0 % de CPU
+            estadosVm.Add(PausaUsuario);   // pausa: 0 % de CPU
             Avisos.Ocultado(); t("avisos");  // con "Avisos en Windows" encendido: ventanas cada 15 min (Avisos.cs); apagado, nada
         }
         try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "visorvm_tiempos.log"),
@@ -1473,26 +1473,32 @@ class VisorVM : Form
     }
     // Antes de pausar: HvCarpetas pide a sdcarpetas soltar las carpetas de Windows (espera a que un escaneo de MediaProvider termine, hasta 190 s). Con el 9P en uso, la pausa
     // lo corta y el escaneo borra filas de MediaStore. Sin HvCarpetas no hay nada que esperar; una orden de reanudar cancela la espera.
-    volatile bool esperaAvisada;   // el aviso de espera sale una vez por ciclo de pausa (no en cada reintento) y solo con el Visor oculto
+    // El aviso de espera, una vez y solo por la pausa que pide el usuario al ocultar Android: las de las ventanas de avisos (cada 15 min), el
+    // bloqueo y el reposo van en silencio. La marca viaja con el pedido (PausaUsuario) y el pendiente solo lo toca HiloVm: sin carreras entre hilos.
+    const ushort PausaUsuario = 109;   // = pausa (9) pedida al ocultar
+    bool avisoPendiente; int ocultadoEn;   // solo HiloVm: lo enciende PausaUsuario y lo apagan reanudar (2), la pausa hecha o el propio aviso
+    ushort Pedido(ushort e) { if (e == PausaUsuario) { avisoPendiente = true; ocultadoEn = Environment.TickCount; return 9; } if (e == 2) avisoPendiente = false; return e; }
+    void AvisarEspera() { if (!avisoPendiente || visible.WaitOne(0) || estadosVm.Count > 0) return;   /* con un pedido en cola (mostrar/ocultar), la cola decide */ avisoPendiente = false; new Thread(() => MessageBoxTimeoutW(IntPtr.Zero, Idioma.T("Android se pausará en cuanto terminen de guardarse los archivos de las carpetas compartidas (puede tardar unos minutos). Windows ya puede usarse.", "Android will pause as soon as the shared-folder files finish saving (it may take a few minutes). Windows can be used now."), "Surface Dual", 64 | 0x40000, 0, 15000)) { IsBackground = true }.Start(); }
     void ReintentarPausa() { System.Threading.Tasks.Task.Delay(60000).ContinueWith(t => { if (!visible.WaitOne(0) || pausada) estadosVm.Add(9); }); }   // el Visor sigue oculto: otro intento
     bool QuietarCarpetas()
     {
         // Una conexión por petición a la tubería de HvCarpetas: la respuesta (un byte 1) va atada a ella y desistir es cerrarla (HvCarpetas.cs, HiloQuieto).
-        if (!System.IO.File.Exists(@"\\.\pipe\SurfaceDualCarpetas")) return true;   // sin HvCarpetas no hay nada que soltar
+        if (!System.IO.File.Exists(@"\\.\pipe\SurfaceDualCarpetas")) { avisoPendiente = false; return true; }   // sin HvCarpetas no hay nada que soltar
         System.IO.Pipes.NamedPipeClientStream tuberia = null;
         try { tuberia = new System.IO.Pipes.NamedPipeClientStream(".", "SurfaceDualCarpetas", System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous); tuberia.Connect(5000); }
-        catch (Exception) { if (tuberia != null) tuberia.Dispose(); ReintentarPausa(); return false; }   // ocupada con otra petición: se reintenta
+        catch (Exception) { if (tuberia != null) tuberia.Dispose(); AvisarEspera(); ReintentarPausa(); return false; }   // ocupada con otra petición (5 s): se avisa y se reintenta
         using (tuberia)
         {
             var lectura = tuberia.ReadAsync(new byte[1], 0, 1);
             for (int i = 0; i < 1950; i++)
             {
-                if (lectura.Wait(100)) { esperaAvisada = false; if (lectura.Result == 1) return true; break; }   // 0 = HvCarpetas cerró sin autorizar: otro intento
+                if (lectura.Wait(100)) { if (lectura.Result == 1) { avisoPendiente = false; return true; } break; }   // 0 = HvCarpetas cerró sin autorizar: otro intento
                 if (i == 30 && congelar) Congelar(false);   // a los 3 s sin soltar: Windows no sigue congelado durante el escaneo (la VM sigue viva hasta que acabe); descongelar es idempotente
-                if (i == 50 && !esperaAvisada && !visible.WaitOne(0) && (esperaAvisada = true)) new Thread(() => MessageBoxTimeoutW(IntPtr.Zero, Idioma.T("Android se pausará en cuanto terminen de guardarse los archivos de las carpetas compartidas (puede tardar unos minutos). Windows ya puede usarse.", "Android will pause as soon as the shared-folder files finish saving (it may take a few minutes). Windows can be used now."), "Surface Dual", 64 | 0x40000, 0, 15000)) { IsBackground = true }.Start();   // a los 5 s: que no parezca colgado
-                if (estadosVm.Count > 0) { esperaAvisada = false; return false; }   // al salir, el using cierra la tubería = desiste
+                if (estadosVm.Count > 0) return false;   // al salir, el using cierra la tubería = desiste
+                if (Environment.TickCount - ocultadoEn >= 5000) AvisarEspera();   // 5 s desde ocultar (conectar incluido): que no parezca colgado
             }
         }
+        AvisarEspera();   // la pausa se aplaza un minuto como poco
         ReintentarPausa();
         return false;
     }
@@ -1503,8 +1509,8 @@ class VisorVM : Form
         foreach (ushort pedido in estadosVm.GetConsumingEnumerable())
             try
             {
-                ushort estado = pedido, mas;
-                while (estadosVm.TryTake(out mas)) estado = mas;   // cambios rápidos: solo cuenta el último
+                ushort estado = Pedido(pedido), mas;
+                while (estadosVm.TryTake(out mas)) estado = Pedido(mas);   // cambios rápidos: solo cuenta el último (el aviso pendiente, en orden)
                 if (vm == null)
                     using (var s = new ManagementObjectSearcher(@"root\virtualization\v2",
                         "SELECT * FROM Msvm_ComputerSystem WHERE Name='" + vmId.ToString().ToUpperInvariant() + "'"))

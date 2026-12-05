@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- expand_menu_error de AOSP 17, propio del overlay (no sustituye al de SystemUI): lo usa el diseño de 24 dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="960" android:viewportHeight="960">
+    <path android:fillColor="#ffffb4ab" android:pathData="M480,0 A480,480 0 1,1 480,960 A480,480 0 1,1 480,0Z" />
+    <path android:fillColor="#ff000000" android:fillType="evenOdd" android:pathData="M480,680Q497,680 508.5,668.5Q520,657 520,640Q520,623 508.5,611.5Q497,600 480,600Q463,600 451.5,611.5Q440,623 440,640Q440,657 451.5,668.5Q463,680 480,680ZM440,520L520,520L520,280L440,280L440,520Z" />
+</vector>

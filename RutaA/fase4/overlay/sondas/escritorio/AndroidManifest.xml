@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Modo escritorio sin barra de estado (dueño, 5/12/2026: la hora y la batería ya están en la barra de tareas de abajo).
+     Mutable y DESACTIVADA de fábrica: el agente la enciende al entrar al modo escritorio y la apaga al salir (Agente.RESERVA). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.surfacedual.overlay.escritorio">
+    <overlay android:targetPackage="android" android:isStatic="false" android:priority="22" />
+    <application android:hasCode="false" />
+</manifest>

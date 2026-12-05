@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Qué sustituye este overlay en SystemUI (android:resourcesMap). Con mapa explícito idmap2 reescribe las referencias del overlay a los ids
+     de SystemUI: los diseños de 24 dp usan los mismos ids que busca AppHeaderViewHolder (Codex r1). Lo que no está aquí (sd_*) es propio del overlay. -->
+<overlay>
+    <item target="drawable/decor_desktop_mode_immersive_or_maximize_exit_button_dark" value="@drawable/decor_desktop_mode_immersive_or_maximize_exit_button_dark" />
+    <item target="drawable/decor_desktop_mode_maximize_button_dark" value="@drawable/decor_desktop_mode_maximize_button_dark" />
+    <item target="drawable/desktop_mode_header_ic_close" value="@drawable/desktop_mode_header_ic_close" />
+    <item target="drawable/desktop_mode_header_ic_minimize" value="@drawable/desktop_mode_header_ic_minimize" />
+    <item target="layout/desktop_mode_app_header" value="@layout/desktop_mode_app_header" />
+    <item target="layout/maximize_menu_button" value="@layout/maximize_menu_button" />
+    <item target="layout/desktop_header_maximize_menu_button_progress_indicator_layout" value="@layout/desktop_header_maximize_menu_button_progress_indicator_layout" />
+    <item target="id/desktop_mode_caption" value="@id/desktop_mode_caption" />
+    <item target="id/open_menu_button" value="@id/open_menu_button" />
+    <item target="id/application_icon" value="@id/application_icon" />
+    <item target="id/application_name" value="@id/application_name" />
+    <item target="id/expand_menu_error" value="@id/expand_menu_error" />
+    <item target="id/expand_menu_button" value="@id/expand_menu_button" />
+    <item target="id/caption_handle" value="@id/caption_handle" />
+    <item target="id/minimize_window" value="@id/minimize_window" />
+    <item target="id/maximize_button_view" value="@id/maximize_button_view" />
+    <item target="id/close_window" value="@id/close_window" />
+    <item target="id/stub_progress_bar_container" value="@id/stub_progress_bar_container" />
+    <item target="id/inflatedProgressBarContainer" value="@id/inflatedProgressBarContainer" />
+    <item target="id/maximize_window" value="@id/maximize_window" />
+    <item target="id/progress_bar" value="@id/progress_bar" />
+</overlay>

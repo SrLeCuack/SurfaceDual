@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- circular_progress de AOSP 17 a 20 dp (anillo de 8 dp de radio interior en vez de 14). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@android:id/progress">
+        <rotate android:fromDegrees="275" android:toDegrees="275" android:pivotX="50%" android:pivotY="50%">
+            <shape android:shape="ring" android:useLevel="true" android:innerRadius="8dp" android:thickness="2dp" />
+        </rotate>
+    </item>
+</layer-list>

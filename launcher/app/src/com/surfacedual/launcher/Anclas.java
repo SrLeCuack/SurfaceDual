@@ -35,6 +35,19 @@ final class Anclas {
         return l;
     }
 
+    /** Pone la anclada de pkg delante de la de antes (null o no anclada = al final): arrastrar en la barra, como Windows (dueño, 5/12/2026). */
+    static List<String> mover(List<String> ancladas, String pkg, String antes) {
+        List<String> l = new ArrayList<>(ancladas);
+        String c = null;
+        for (String x : l) if (paquete(x).equals(pkg)) c = x;
+        if (c == null) return l;
+        l.remove(c);
+        int i = l.size();
+        for (int k = 0; k < l.size(); k++) if (paquete(l.get(k)).equals(antes)) { i = k; break; }
+        l.add(i, c);
+        return l;
+    }
+
     /** "id:paquete[:1],..." del agente (la más reciente primero; ":1" = enfocada) -> paquete -> {id, enfocada}; lo mal formado se ignora. */
     static Map<String, int[]> tareas(String t) {
         Map<String, int[]> m = new LinkedHashMap<>();
@@ -86,6 +99,10 @@ final class Anclas {
         List<String> a = leer("com.a/.A\n\ncom.b/.B\ncom.a/.Otra\n");
         check(a.equals(List.of("com.a/.A", "com.b/.B")), "leer sin vacías ni repetidas");
         check(alternar(a, "com.c/.C").equals(List.of("com.a/.A", "com.b/.B", "com.c/.C")), "anclar va al final");
+        List<String> m = List.of("com.a/.A", "com.b/.B", "com.c/.C");
+        check(mover(m, "com.c", "com.a").equals(List.of("com.c/.C", "com.a/.A", "com.b/.B")), "mover delante");
+        check(mover(m, "com.a", null).equals(List.of("com.b/.B", "com.c/.C", "com.a/.A")) && mover(m, "com.a", "x").equals(mover(m, "com.a", null)), "mover al final");
+        check(mover(m, "com.z", "com.a").equals(m) && mover(m, "com.b", "com.c").equals(m), "no anclada o mismo sitio: igual");
         check(alternar(a, "com.a/.Otra").equals(List.of("com.b/.B")), "desanclar por paquete");
         check(alternar(List.of(), "com.d").equals(List.of("com.d")) && paquete("com.d").equals("com.d"), "solo paquete");
         check(a.size() == 2, "no toca la original");

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- El framework define navigation_bar_gesture_height también en values-land, y esa entrada gana a la de values del overlay
+         (cmd overlay lookup daba 32dp, medido 5/12): se repite aquí. -->
+    <dimen name="navigation_bar_gesture_height">0dp</dimen>
+</resources>

@@ -382,6 +382,34 @@ public class IslaOyente extends NotificationListenerService implements MediaSess
         ponerMedia();
     }
 
+    /** Para los ajustes rápidos: solo apps de música (dueño, 5/12: salía Apple TV, parado). La que suena; si no, la primera en pausa. */
+    MediaController musica() {
+        java.util.List<MediaController> l;
+        try { l = mediaMgr == null ? null : mediaMgr.getActiveSessions(componente); } catch (SecurityException e) { return null; }
+        MediaController pausa = null;
+        if (l != null) for (MediaController mc : l) {
+            PlaybackState ps = mc.getPlaybackState();
+            int s = ps == null ? PlaybackState.STATE_NONE : ps.getState();
+            if (s == PlaybackState.STATE_NONE || s == PlaybackState.STATE_STOPPED || s == PlaybackState.STATE_ERROR || !esMusica(mc)) continue;
+            if (s == PlaybackState.STATE_PLAYING) return mc;
+            if (pausa == null) pausa = mc;
+        }
+        return pausa;
+    }
+
+    // shortcut: lista de apps de música conocidas + lo que declare la app (categoría o tipo de audio); una de música que no declare nada y no esté en la lista no sale: añadirla aquí.
+    static final java.util.Set<String> MUSICA = java.util.Set.of("com.google.android.apps.youtube.music", "com.spotify.music", "deezer.android.app",
+            "com.amazon.mp3", "com.apple.android.music", "com.aspiro.tidal", "com.soundcloud.android", "com.pandora.android", "com.qobuz.music",
+            "com.maxmpz.audioplayer", "in.krosbits.musicolet", "com.audiomack", "com.anghami", "com.jio.media.jiobeats", "com.gaana",
+            "com.bandcamp.android", "com.napster.android", "com.sec.android.app.music", "com.miui.player", "com.google.android.music");
+    boolean esMusica(MediaController mc) {
+        String pkg = mc.getPackageName();
+        int cat;
+        try { cat = getPackageManager().getApplicationInfo(pkg, 0).category; } catch (android.content.pm.PackageManager.NameNotFoundException e) { return false; }
+        if (cat == android.content.pm.ApplicationInfo.CATEGORY_VIDEO) return false;   // vídeo nunca, ni de la lista (Codex r1 y r3)
+        return MUSICA.contains(pkg) || cat == android.content.pm.ApplicationInfo.CATEGORY_AUDIO;   // CONTENT_TYPE_MUSIC no vale: describe el sonido, no la app (Codex r2)
+    }
+
     Bitmap caratulaVista; int colorVisto;   // 0 = aún sin carátula: se usa el acento vigente (Tema puede cargarse después de crear el servicio)
 
     void ponerMedia() {

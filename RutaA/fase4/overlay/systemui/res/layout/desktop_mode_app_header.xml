@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Barra de título del modo escritorio de 24 dp, la altura de la barra de estado (dueño, 5/12/2026). Copia de la de AOSP 17
+     (SystemUIGoogle) con las alturas de 40 dp en 24; mismos ids (AppHeaderViewHolder los busca). Textos de ayuda y colores los pone
+     AppHeaderViewHolder por código. Va con android:dimen/desktop_view_default_header_height = 24dp del overlay del framework. -->
+<com.android.wm.shell.windowdecor.WindowDecorLinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/desktop_mode_caption" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:gravity="center_horizontal" android:orientation="horizontal">
+    <LinearLayout android:id="@+id/open_menu_button" android:layout_width="wrap_content" android:layout_height="24dp"
+        android:orientation="horizontal" android:focusable="true" android:clickable="true" android:layout_marginStart="8dp">
+        <ImageView android:id="@+id/application_icon" android:layout_width="16dp" android:layout_height="16dp"
+            android:layout_gravity="center_vertical" android:layout_marginStart="4dp" android:scaleType="centerCrop"
+            android:focusable="false" android:clickable="false" />
+        <TextView android:id="@+id/application_name" android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:layout_gravity="center_vertical" android:layout_marginStart="8dp" android:maxWidth="130dp"
+            android:singleLine="true" android:ellipsize="end" android:textSize="12sp" android:lineHeight="16sp"
+            android:fontFamily="sans-serif-medium" android:focusable="false" android:clickable="false" />
+        <ImageView android:id="@+id/expand_menu_error" android:layout_width="16dp" android:layout_height="16dp"
+            android:layout_gravity="center_vertical" android:layout_marginStart="4dp" android:src="@drawable/sd_error"
+            android:scaleType="fitCenter" android:contentDescription="@null" android:importantForAccessibility="no"
+            android:screenReaderFocusable="false" android:focusable="false" android:clickable="false" />
+        <ImageButton android:id="@+id/expand_menu_button" android:layout_width="12dp" android:layout_height="12dp"
+            android:layout_gravity="center_vertical" android:layout_marginHorizontal="6dp" android:background="@null"
+            android:src="@drawable/sd_expandir" android:scaleType="fitCenter" android:contentDescription="@null"
+            android:importantForAccessibility="no" android:screenReaderFocusable="false" android:focusable="false" android:clickable="false" />
+    </LinearLayout>
+    <View android:id="@+id/caption_handle" android:layout_width="wrap_content" android:layout_height="24dp" android:layout_weight="1" />
+    <ImageButton android:id="@+id/minimize_window" android:layout_width="36dp" android:layout_height="24dp" android:layout_gravity="end"
+        android:src="@drawable/desktop_mode_header_ic_minimize" android:scaleType="centerCrop" android:layout_marginEnd="4dp"
+        android:paddingHorizontal="10dp" android:paddingVertical="4dp" />
+    <com.android.wm.shell.windowdecor.MaximizeButtonView android:id="@+id/maximize_button_view" android:layout_width="36dp"
+        android:layout_height="24dp" android:layout_gravity="end" android:focusable="true" android:clickable="true"
+        android:importantForAccessibility="no" android:layout_marginEnd="4dp" />
+    <ImageButton android:id="@+id/close_window" android:layout_width="36dp" android:layout_height="24dp" android:layout_gravity="end"
+        android:src="@drawable/desktop_mode_header_ic_close" android:scaleType="centerCrop" android:layout_marginEnd="4dp"
+        android:paddingHorizontal="10dp" android:paddingVertical="4dp" />
+</com.android.wm.shell.windowdecor.WindowDecorLinearLayout>

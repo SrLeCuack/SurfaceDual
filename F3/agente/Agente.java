@@ -155,6 +155,7 @@ public class Agente {
         try { oirPrivacidad(); } catch (Exception e) { Log.w(TAG, "privacidad", e); }
         try { oirVentanas(); } catch (Throwable e) { Log.w(TAG, "ventanas", e); }
         try { vigilarTareas(); } catch (Throwable e) { Log.w(TAG, "vigilante", e); }
+        reconciliar(); anunciarEscritorio(true);   // tras reiniciar o caerse a medias; el launcher pudo preguntar "estado" antes de esta lectura (medido 5/12: barra de tableta con la pantalla en freeform)
         try { oirGiro(); } catch (Throwable e) { Log.w(TAG, "giro", e); }
         alAyudante(null);   // el oyente del portapapeles de Android vive desde ya
         Thread d = new Thread(Agente::dividir);
@@ -515,9 +516,9 @@ public class Agente {
     // desktop-first (las apps que se abren van a ventana); salir = otra vez fullscreen y sacar de la desk cada tarea (volver a
     // fullscreen no las saca). Nunca moveTaskToDesk: a una desk sin registrar tumba SystemUI (medido 3/12).
     static final String WMSHELL = "dumpsys activity service SystemUIService WMShell";
-    // Reserva de 48 dp para la Barra (§14.1): el overlay de la sonda que gane la medición (com.surfacedual.overlay.sondarecorte; .sondanav exige reiniciar).
-    // shortcut: null = sin reserva, la Barra tapa 48 dp de la ventana maximizada; poner el paquete cuando el coordinador elija sonda tras medirlas.
-    static final String RESERVA = null;
+    // Overlay que se enciende con el modo escritorio y se apaga al salir: sin barra de estado (dueño, 5/12/2026: la hora y la batería ya
+    // están en la Barra; RutaA/fase4/overlay/sondas/escritorio). Un overlay persiste al reiniciar: al arrancar se ajusta al modo (main).
+    static final String RESERVA = "com.surfacedual.overlay.escritorio";
     static final Object cerrojoEscritorio = new Object();   // entrar/salir (Visor en ORDENES, launcher en colaLauncher) y ventana(): una a la vez
     static volatile boolean escritorio;   // lo último observado en WM, no lo pedido
 
@@ -555,14 +556,15 @@ public class Agente {
                     int quedan = 0; for (Object t : vivas()) if (enDesk(t)) quedan++;
                     if (quedan > 0) Log.w(TAG, "escritorio off: " + quedan + " tareas siguen en la desk");   // el modo ya es fullscreen: las apps nuevas abren a pantalla completa
                 }
-                if (RESERVA != null) sh("cmd overlay " + (on ? "enable " : "disable ") + RESERVA);
             } catch (Exception e) { Log.w(TAG, "escritorio " + (on ? "on" : "off") + ": " + e); }
-            finally { anunciarEscritorio(); }   // también si algo falló: Visor y launcher muestran lo que hay, no lo pedido
+            finally {
+                reconciliar();   // la reserva sigue al modo real, también si la limpieza falló (Codex r4)
+                anunciarEscritorio(true);   // también si algo falló: Visor y launcher muestran lo que hay, no lo pedido
+            }
             Log.i(TAG, "escritorio " + (on ? "on" : "off") + ": " + (android.os.SystemClock.uptimeMillis() - t0) + " ms, " + n + " tareas sacadas");
         }
     }
-    static void anunciarEscritorio() {
-        try { escritorio = enEscritorio(); } catch (Exception x) { Log.w(TAG, "escritorio: sin leer el modo: " + x); }   // si no se puede leer, lo último visto: la respuesta llega igual
+    static void anunciarEscritorio(boolean barra) {   // tras reconciliar() (si no leyó, lo último visto); barra = despertar su hilo (nunca desde él: bucle)
         boolean e = escritorio;
         synchronized (cerrojo) { encolar("escritorio", e ? "1" : "0"); }
         // Barra y botón de ajustes rápidos: todos los avisos (binder y su respaldo por shell) en un solo hilo que lee el estado al enviar y repite
@@ -577,7 +579,7 @@ public class Agente {
                     catch (Exception x) { Log.w(TAG, "escritorio: al launcher: " + x); }
             }
         });
-        if (e) avisarBarra();   // la Barra recién puesta recibe las abiertas
+        if (e) { if (barra) avisarBarra(); }   // la Barra recién puesta recibe las abiertas
         else soltarRaton();   // sin modo escritorio no hay hover: el "fuera" del Visor llegaría solo con el siguiente movimiento
         Log.i(TAG, "escritorio " + (e ? "on" : "off"));
     }
@@ -1379,7 +1381,7 @@ public class Agente {
             @Override protected boolean onTransact(int c, Parcel d, Parcel r, int f) throws android.os.RemoteException {   // métodos oneway: cualquiera avisa
                 if (c > 0x00ffffff) return super.onTransact(c, d, r, f);   // INTERFACE/PING/DUMP: del sistema
                 synchronized (cerrojoVig) { vigEvento = ahoraMs(); cerrojoVig.notifyAll(); }
-                if (escritorio) avisarBarra();   // fuera del modo no hay Barra: nada
+                if (escritorio || reservaPendiente) avisarBarra();   // fuera del modo no hay Barra: solo el reintento de la reserva
                 return true;
             }
         });
@@ -1402,13 +1404,58 @@ public class Agente {
                 long falta;
                 synchronized (cerrojoBarra) { while (barraEvento == 0) cerrojoBarra.wait(); falta = barraEvento + 200 - ahoraMs(); if (falta <= 0) barraEvento = 0; }
                 if (falta > 0) { Thread.sleep(falta); continue; }
+                if (reservaPendiente) synchronized (cerrojoEscritorio) { reconciliar(); anunciarEscritorio(false); }   // sin despertar este hilo: esta vuelta ya manda las tareas (Codex r7-r8)
                 if (!escritorio) { ultima = ""; continue; }   // salió del modo durante los 200 ms: nada; al volver se manda entera
+                alDesk(atm);
                 String t = tareas(true);
                 if (!t.equals(ultima) && alLauncher("tareas", t)) ultima = t;
             } catch (InterruptedException e) { return; } catch (Throwable e) { Log.w(TAG, "barra: " + e); }
         });
         b.setDaemon(true);
         b.start();
+    }
+
+    // Modo escritorio sin desk activa y una app normal enfocada a pantalla completa: se coloca en una desk. Pasa tras reiniciarse SystemUI
+    // (medido 5/12: activeDesk=null y todo abría a pantalla completa, sin barra de título; traerla sola no basta: handleRequest result=null).
+    // Sin ids de desk (uno caducado tumba SystemUI, medido 3/12 y 5/12): volver a poner el modo de la pantalla y traer la tarea hace que
+    // WMShell la coloque en una desk que activa él (medido 5/12). Con la desk activa no se toca: esa pantalla completa la pidió el usuario.
+    static final java.util.Map<Integer, Long> deskIntento = new java.util.HashMap<>();   // tarea -> último intento (ms)
+    static void alDesk(Object atm) throws Exception { synchronized (cerrojoEscritorio) {
+        Object[] t = enfocada(atm);
+        if (!escritorio || reservaPendiente || t == null || ahoraMs() - deskIntento.getOrDefault((Integer) t[0], -10000L) < 10000) return;   // como mucho uno cada 10 s por tarea (Codex r2)
+        if (!sh(WMSHELL + " dump", 5).contains("activeDesk=null")) return;
+        Object[] u = enfocada(atm);   // el volcado tarda: si cambió el foco, la siguiente ronda decide (Codex r2)
+        if (u == null || !u[0].equals(t[0])) return;
+        deskIntento.put((Integer) t[0], ahoraMs());
+        try { ponerModoPantalla(1); }
+        finally {
+            try { ponerModoPantalla(5); }
+            catch (Exception e) {
+                try { ponerModoPantalla(5); }   // nunca se queda en 1: un reintento (Codex r3)
+                catch (Exception e2) { reconciliar(); anunciarEscritorio(false); throw e2; }   // ni así: estado, reserva y aviso siguen al modo real (Codex r7)
+            }
+        }
+        int r = (int) atm.getClass().getMethod("startActivityFromRecents", int.class, android.os.Bundle.class).invoke(atm, (Integer) t[0], null);
+        Log.i(TAG, "a una desk: " + t[1] + " tarea " + t[0] + " -> " + r);
+    } }
+
+    /** Enciende o apaga el overlay del modo escritorio y comprueba que quedó así (cmd overlay no falla con código); un reintento. */
+    static boolean reserva(boolean on) throws Exception {
+        for (int i = 0; i < 2; i++) {
+            sh("cmd overlay " + (on ? "enable " : "disable ") + RESERVA);
+            if (sh("cmd overlay list android").contains((on ? "[x] " : "[ ] ") + RESERVA)) return true;
+        }
+        Log.w(TAG, "overlay " + RESERVA + " no quedó " + (on ? "encendido" : "apagado"));
+        return false;
+    }
+    static volatile boolean reservaPendiente;   // la reserva no quedó como el modo: el hilo de la Barra lo reintenta en el siguiente cambio de tareas (Codex r5)
+    /** Lee el modo una vez y lo siguen `escritorio` y la reserva (Codex r6); si no se puede leer o la reserva no queda, queda pendiente
+     *  y alDesk no fuerza nada mientras tanto. Nunca lanza. */
+    static void reconciliar() {
+        synchronized (cerrojoEscritorio) {
+            try { escritorio = enEscritorio(); } catch (Exception x) { reservaPendiente = true; Log.w(TAG, "escritorio: sin leer el modo: " + x); return; }
+            try { reservaPendiente = !reserva(escritorio); } catch (Exception x) { reservaPendiente = true; Log.w(TAG, "escritorio: reserva: " + x); }
+        }
     }
 
     /** Tarea enfocada: {taskId, paquete} si es de pantalla completa y normal (no inicio, recientes ni PiP); si no, null. */

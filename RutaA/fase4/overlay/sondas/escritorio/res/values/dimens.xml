@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- SystemBarUtils la usa para la ventana de la barra y para el hueco que reservan las ventanas maximizadas. 0.5dp = 1 px, no 0:
+         medido 5/12, con 0 la ventana queda de alto 0 (sin toques) pero SurfaceFlinger sigue enseñando su último dibujo (hora y batería
+         encima de la barra de título) porque ya no redibuja; con 1 px redibuja y lo viejo desaparece. -->
+    <dimen name="status_bar_height_default">0.5dp</dimen>
+    <dimen name="status_bar_height_portrait">0.5dp</dimen>
+    <dimen name="status_bar_height_landscape">0.5dp</dimen>
+    <!-- Sin gesto de abajo en modo escritorio (como Windows): medido 5/12, el "deslizar de lado" de Pixel (y >= 1856 px, 32 dp)
+         se robaba el arrastre de iconos de la barra y abría Recientes. Launcher3 lee estas dos (ResourceUtils). Medir tras rearmar. -->
+    <dimen name="navigation_bar_gesture_height">0dp</dimen>
+    <dimen name="navigation_bar_gesture_larger_height">0dp</dimen>
+</resources>

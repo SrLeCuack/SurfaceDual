@@ -225,8 +225,8 @@ final class Barra {
             pila.carga = enchufe != 0 || estado == BatteryManager.BATTERY_STATUS_CHARGING;   // enchufada cuenta como cargando: medido en la VM status 4 (sin cargar) con AC
             pila.invalidateSelf();
             String s = Idioma.t("Batería: ", "Battery: ") + (pila.nivel < 0 ? "?" : pila.nivel + " %") + (pila.carga ? Idioma.t(" (cargando)", " (charging)") : "");
-            bateria.setTooltipText(s);
             bateria.setContentDescription(s);
+            ayudaBandeja();
         }
     };
 
@@ -257,8 +257,15 @@ final class Barra {
     void ponerRed(boolean internet) {
         red.setImageDrawable(p.icono(internet ? "ic_wifi_signal_4" : "ic_wifi_signal_0", internet ? Color.WHITE : 0x8AFFFFFF));
         String s = internet ? Idioma.t("Conectado a Internet", "Connected to the Internet") : Idioma.t("Sin Internet", "No Internet");
-        red.setTooltipText(s);
         red.setContentDescription(s);
+        ayudaBandeja();
+    }
+
+    /** Una sola ayuda para red y batería, en el botón, como Windows: con ayuda propia cada icono se quedaba el toque (View con TOOLTIP
+     *  consume onTouchEvent) y el clic encima de ellos no abría los ajustes rápidos (dueño, 5/12). */
+    void ayudaBandeja() {
+        CharSequence r = red.getContentDescription(), b = bateria.getContentDescription();
+        ((View) red.getParent().getParent()).setTooltipText(r == null ? b : b == null ? r : r + "\n" + b);
     }
 
     /** Pila horizontal de Windows 11: contorno, relleno según la carga (rojo al 10 % sin cargar) y rayo al cargar. */
@@ -353,7 +360,9 @@ final class Barra {
     void pintar() {
         Inicio ini = Inicio.instancia;
         List<Anclas.Icono> l = Anclas.barra(ancladas(ctx), orden, tareas);
-        l.removeIf(i -> i.tarea < 0 && ini != null && ini.buscar(i.paquete) == null);   // anclada ya desinstalada
+        // Anclada ya desinstalada, o el fondo del escritorio de SystemUI (DesktopWallpaperActivity: el icono verde al abrir una ventana; dueño, 5/12).
+        // Solo SystemUI: una ventana de otra app sin icono en el cajón (abierta desde un enlace) sigue en la barra para poder volver a ella (Codex r3).
+        l.removeIf(i -> i.paquete.equals("com.android.systemui") || i.tarea < 0 && ini != null && ini.buscar(i.paquete) == null);
         String clave = l.toString();
         if (clave.equals(pintado)) return;
         pintado = clave;
@@ -393,6 +402,19 @@ final class Barra {
         String n = p.etiqueta(pkg);
         b[0].setContentDescription(n);
         return b[0];
+    }
+
+    /** Fin del arrastre de una anclada: queda delante de la primera anclada cuyo centro está a la derecha del puntero. */
+    void soltar(Boton b, float x) {
+        String antes = null;
+        int[] xy = new int[2];
+        for (int k = 1; k < centro.getChildCount() && antes == null; k++) {
+            Boton o = (Boton) centro.getChildAt(k);
+            o.getLocationOnScreen(xy);
+            if (o != b && o.icono.comp != null && x < xy[0] + o.getWidth() / 2f) antes = o.icono.paquete;
+        }
+        ctx.getSharedPreferences("barra", Context.MODE_PRIVATE).edit().putString("ancladas", String.join("\n", Anclas.mover(ancladas(ctx), b.icono.paquete, antes))).apply();
+        pintar();
     }
 
     /** Copia: el Drawable del inicio no puede tener dos tamaños. */
@@ -596,14 +618,30 @@ final class Barra {
             return false;
         });
         b.setOnClickListener(clic);
+        float[] x0 = {0, 0, 0};   // x al bajar; 1 = arrastrando; 1 = con ratón (con el dedo la barra se desliza como antes: Codex r1)
         b.setOnTouchListener((v, e) -> {
             int a = e.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN && (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {   // clic derecho
                 if (menu != null) menu.accept(v, e);
                 return true;
             }
-            if (a == MotionEvent.ACTION_DOWN) v.animate().scaleX(.9f).scaleY(.9f).setDuration(Fluent.MICRO);
-            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) v.animate().scaleX(1f).scaleY(1f).setDuration(Fluent.MICRO);
+            if (a == MotionEvent.ACTION_DOWN) {
+                x0[0] = e.getRawX(); x0[1] = 0; x0[2] = e.isFromSource(android.view.InputDevice.SOURCE_MOUSE) && e.isButtonPressed(MotionEvent.BUTTON_PRIMARY) ? 1 : 0;   // solo el botón izquierdo arrastra (Codex r2)
+                if (x0[2] == 1 && b.icono != null && b.icono.comp != null) v.getParent().requestDisallowInterceptTouchEvent(true);   // anclada: el HorizontalScrollView no se lleva el arrastre (cortaba a 16 px)
+                b.setLongClickable(menu != null && !e.isFromSource(android.view.InputDevice.SOURCE_MOUSE));   // con ratón, mantener no abre el menú (Windows): arrastra
+                v.animate().scaleX(.9f).scaleY(.9f).setDuration(Fluent.MICRO);
+            } else if (a == MotionEvent.ACTION_MOVE && x0[2] == 1 && b.icono != null && b.icono.comp != null) {   // anclada: se arrastra por la barra (dueño, 5/12/2026)
+                float dx = e.getRawX() - x0[0];
+                if (x0[1] == 0 && Math.abs(dx) > android.view.ViewConfiguration.get(p.ctx).getScaledTouchSlop()) { x0[1] = 1; v.cancelLongPress(); quitarPrevia(); }
+                if (x0[1] == 1) { v.setTranslationX(dx); return true; }
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(Fluent.MICRO);
+                if (x0[1] == 1) {   // sin clic al soltar
+                    x0[1] = 0; v.setTranslationX(0); v.setPressed(false);
+                    if (a == MotionEvent.ACTION_UP) soltar((Boton) v, e.getRawX());
+                    return true;
+                }
+            }
             return false;
         });
         if (menu != null) b.setOnLongClickListener(v -> { menu.accept(v, null); return true; });
