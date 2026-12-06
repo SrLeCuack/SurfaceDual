@@ -794,7 +794,10 @@ static class ControlesCompartidos
         // Asa del Panel Edge del launcher: "asa d,1200,1500" (lado d/i, franja vertical en píxeles de Android) u "asa off".
         // El visor no convierte en "Atrás" los toques que empiezan en ella (punto 19, 17/11).
         if (p[0] == "giro" && p[1].Length == 1 && p[1][0] >= '0' && p[1][0] <= '3') { Giro = p[1][0] - '0'; return true; }
-        if (p[0] == "escritorio" && (p[1] == "1" || p[1] == "0")) { Escritorio = p[1] == "1"; return true; }   // lo observado; no toca el pedido (lo suelta el escritor al enviarlo)
+        if (p[0] == "escritorio" && (p[1] == "1" || p[1] == "0")) {   // lo observado; el agente vive en esta conexión: suelta el pedido ya escrito por ella
+            Escritorio = p[1] == "1";
+            lock (cerrojo) if (p[1] == escritorioPedido && escritorioEscrito == escritorioGen && escritorioPor != null && escritorioPor == cliente) escritorioPedido = null;   // solo la respuesta a lo pedido (una vieja del estado contrario no lo suelta)
+            return true; }
         if (p[0] == "reposo" && p[1] == "1") { var r = Reposo; if (r != null) r(); return true; }
         if (p[0] == "volver" && (p[1] == "windows" || p[1] == "apagar"))
         {
@@ -1017,20 +1020,24 @@ static class ControlesCompartidos
         if (pendiente == null) return valor;
         int i = pendiente.LastIndexOf(';') + 1; string m = Movimiento(valor);
         if (m != null && m == Movimiento(pendiente.Substring(i))) return pendiente.Substring(0, i) + valor;
-        if (pendiente.Split(';').Length < 32) return pendiente + ";" + valor;
+        // Una pulsación solo entra con sitio para su movimiento y su final (30): si no, la compactación de abajo podría quitarla con su final dentro.
+        // shortcut: con la cola llena el agente lleva más de 30 eventos parado; si llega a verse, reservar por pulsación pendiente.
+        if (pendiente.Split(';').Length < (valor.StartsWith("izq,") && valor.EndsWith(",0") || valor.StartsWith("der,") && valor.EndsWith(",1") ? 30 : 32)) return pendiente + ";" + valor;
         if (!Final(valor)) return pendiente;
         return string.Join(";", pendiente.Split(';').Where(Final).GroupBy(v => v.Split(',')[0]).Select(g => g.Last()).Concat(new[] { valor }));
     }
-    static bool Final(string v) { return v == "fuera" || v.StartsWith("der,") && v.EndsWith(",0") || v.StartsWith("izq,") && v.EndsWith(",2"); }
+    static bool Final(string v) { return v == "fuera" || v.StartsWith("der,") && v.EndsWith(",0") || v.StartsWith("izq,") && (v.EndsWith(",2") || v.EndsWith(",3")); }   // 3: cancelado
     static string Movimiento(string v) { return v.StartsWith("sobre,") ? "sobre" : v.StartsWith("izq,") && v.EndsWith(",1") ? "izq" : null; }
-    internal static void Raton(string valor)
+    internal static bool Raton(string valor)   // false: no sale (sin agente, o la cola llena lo descartó)
     {
-        lock (cerrojo) { if (cliente == null) return; pendientes["raton"] = SumarRaton((string)pendientes["raton"], valor); }   // sin dedup: dos clics iguales son dos clics
+        string r;
+        lock (cerrojo) { if (cliente == null) return false; pendientes["raton"] = r = SumarRaton((string)pendientes["raton"], valor); }   // sin dedup: dos clics iguales son dos clics
         hayPendientes.Set();
+        return r.EndsWith(valor);
     }
     // Último "1|0" pedido (con cerrojo): se guarda hasta que el escritor escribe en el socket de la conexión vigente ese mismo pedido (misma generación); si la conexión cae antes (cola
     // borrada, Visor oculto, escritura fallida) sale otra vez al reconectar (quitar el teclado con la VM en pausa). El último gana.
-    static string escritorioPedido; static int escritorioGen;   // la generación cambia con cada pedido: solo se suelta el que se escribió
+    static string escritorioPedido; static int escritorioGen, escritorioEscrito = -1; static TcpClient escritorioPor;   // la generación cambia con cada pedido; se suelta el último escrito solo cuando el agente responde por esa conexión con lo pedido. Escrito no es recibido: tras la pausa un socket muerto acepta la escritura (fallo E4)
     internal static void PedirEscritorio(string v)
     {
         lock (cerrojo) { escritorioPedido = v; escritorioGen++; if (cliente == null) return; pendientes["escritorio"] = v; }   // sin dedup: lo observado lo dice el agente
@@ -1062,6 +1069,7 @@ static class ControlesCompartidos
                     foreach (System.Collections.DictionaryEntry e in pendientes) { linea = e.Key + " " + e.Value; break; }
                     pendientes.RemoveAt(0);
                     c = cliente; gen = escritorioGen;
+                    if (linea.StartsWith("escritorio ")) { escritorioEscrito = gen; escritorioPor = c; }   // antes de escribir: la respuesta puede llegar antes de que este hilo vuelva (Gemini r1)
                     int espacio = linea.IndexOf(' ');
                     if (linea.Substring(0, espacio) != "flotar" && linea.Substring(0, espacio) != "split")
                         ultimo[linea.Substring(0, espacio)] = linea.Substring(espacio + 1);
@@ -1070,11 +1078,10 @@ static class ControlesCompartidos
                 {
                     var b = Encoding.ASCII.GetBytes(linea + "\n"); c.GetStream().Write(b, 0, b.Length);
                     Trace.WriteLine("-> " + Resumen(linea));
-                    if (linea.StartsWith("escritorio ")) lock (cerrojo) if (escritorioGen == gen && cliente == c) escritorioPedido = null;   // salió el último pedido, por esta conexión
                 }
                 catch (Exception)
                 {
-                    lock (cerrojo) if (cliente == c) cliente = null;
+                    lock (cerrojo) { if (cliente == c) cliente = null; if (escritorioPor == c) escritorioPor = null; }
                     c.Close();
                 }
             }

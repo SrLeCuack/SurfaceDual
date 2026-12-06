@@ -156,6 +156,7 @@ public class Agente {
         try { oirVentanas(); } catch (Throwable e) { Log.w(TAG, "ventanas", e); }
         try { vigilarTareas(); } catch (Throwable e) { Log.w(TAG, "vigilante", e); }
         reconciliar(); anunciarEscritorio(true);   // tras reiniciar o caerse a medias; el launcher pudo preguntar "estado" antes de esta lectura (medido 5/12: barra de tableta con la pantalla en freeform)
+        if (!escritorio) olvidarVentanas();   // arranque en tableta: ninguna app abre en la ventana de la última sesión de escritorio (fallo E1)
         try { oirGiro(); } catch (Throwable e) { Log.w(TAG, "giro", e); }
         alAyudante(null);   // el oyente del portapapeles de Android vive desde ya
         Thread d = new Thread(Agente::dividir);
@@ -534,6 +535,25 @@ public class Agente {
         catch (NoSuchMethodException e) { sh("wm set-display-windowing-mode -d 0 " + m); }
     }
     static boolean enEscritorio() throws Exception { return modoPantalla() == 5; }
+    // Fallo E1: con enable_freeform_support=1 Android guarda por app el modo y tamaño de su última ventana (LaunchParamsPersister) y lo
+    // reaplica aunque la pantalla esté en fullscreen: en tableta, apps en ventana. Se olvida al salir del modo escritorio (en otro hilo:
+    // el cambio no espera). El precio: el tamaño de ventana de cada app no sobrevive de una sesión de escritorio a la siguiente.
+    static final java.util.concurrent.ExecutorService OLVIDAR = java.util.concurrent.Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "olvidar-ventanas"); t.setDaemon(true); return t; });
+    static void olvidarVentanas() {
+        int yo = pedidosEscritorio.get();   // si llega otro cambio de modo mientras tanto, no se toca su sesión (revisión Gemini/Nemotron r1)
+        OLVIDAR.execute(() -> {
+            try {
+                java.util.ArrayList<String> ps = new java.util.ArrayList<>();
+                for (String l : sh("cmd package list packages", 10).split("\n")) if (l.startsWith("package:")) ps.add(l.substring(8).trim());
+                Object atm = atm();
+                synchronized (cerrojoEscritorio) {
+                    if (escritorio || yo != pedidosEscritorio.get()) { Log.i(TAG, "ventanas: no se olvidan (otro cambio de modo)"); return; }
+                    atm.getClass().getMethod("clearLaunchParamsForPackages", java.util.List.class).invoke(atm, ps);
+                }
+                Log.i(TAG, "ventanas olvidadas: " + ps.size() + " paquetes");
+            } catch (Exception e) { Log.w(TAG, "olvidar ventanas: " + e); }
+        });
+    }
 
     // Una orden a la vez y solo la última: si llega otra mientras una está en curso, la que espera y ya no es la última no se hace
     // (pulsar 3 veces no encola 3 cambios que se ejecutan tarde). Nunca lanza: quien pide recibe lo observado.
@@ -555,6 +575,7 @@ public class Agente {
                     if (n > 0) sh("for i in" + ids + "; do timeout 4 " + WMSHELL + " desktopmode moveTaskOutOfDesk $i >/dev/null 2>&1 & done; wait", 5);
                     int quedan = 0; for (Object t : vivas()) if (enDesk(t)) quedan++;
                     if (quedan > 0) Log.w(TAG, "escritorio off: " + quedan + " tareas siguen en la desk");   // el modo ya es fullscreen: las apps nuevas abren a pantalla completa
+                    olvidarVentanas();
                 }
             } catch (Exception e) { Log.w(TAG, "escritorio " + (on ? "on" : "off") + ": " + e); }
             finally {
@@ -1567,10 +1588,10 @@ public class Agente {
     // Ratón real del Visor (F7/plan/escritorio_112_tandaCD.md; protocolo en escritorio_112_tandaFG.md §1): "raton e;e;..." en orden.
     // der = botón secundario inyectado como SOURCE_MOUSE (menú contextual); sobre/fuera = hover (tooltips, botones de la barra de título,
     // menú de diseño); izq solo se observa para el panel de diseños (el toque de siempre ya va por la pantalla táctil).
-    static final String EV_RATON = "(?:der,[0-9]{1,5},[0-9]{1,5},[01]|izq,[0-9]{1,5},[0-9]{1,5},[012]|sobre,[0-9]{1,5},[0-9]{1,5}|fuera)";
+    static final String EV_RATON = "(?:der,[0-9]{1,5},[0-9]{1,5},[01]|izq,[0-9]{1,5},[0-9]{1,5},[0-3]|sobre,[0-9]{1,5},[0-9]{1,5}|fuera)";
     static final java.util.regex.Pattern RATON = java.util.regex.Pattern.compile("raton " + EV_RATON + "(?:;" + EV_RATON + "){0,31}");   // compilada una vez: hasta 30 líneas por segundo
     static final Object cerrojoRaton = new Object();   // el lector de una sesión que muere y el de la nueva pueden coincidir un instante
-    static boolean derPulsado, hover; static long derT; static int rx, ry, sesionRaton;   // con cerrojoRaton; sesionRaton: la del Visor vigente
+    static boolean derPulsado, izqPulsado, hover; static long derT; static int rx, ry, sesionRaton;   // con cerrojoRaton; sesionRaton: la del Visor vigente
     static int arrastre = -1, ay; static boolean snapVisto;   // ventana cogida por la barra de título (taskId), y de su pulsación; panel de diseños mostrado
     static java.lang.reflect.Method botonAccion;   // MotionEvent.setActionButton (oculto): BUTTON_PRESS/RELEASE sin él se rechazan (sonda S9)
     static void raton(String l, int sesion) throws Exception {
@@ -1585,14 +1606,16 @@ public class Agente {
                 if (c[0].equals("fuera")) { salirHover(); continue; }
                 int x = Integer.parseInt(c[1]), y = Integer.parseInt(c[2]);
                 if (x >= w || y >= h) {   // fuera de la pantalla (p. ej. giró entre medias): ese evento no, salvo un soltar, que se lleva al borde
-                    if (c.length < 4 || !c[3].equals(c[0].equals("der") ? "0" : "2")) continue;
+                    if (c.length < 4 || !(c[0].equals("der") ? c[3].equals("0") : c[3].matches("[23]"))) continue;
                     x = Math.min(x, w - 1); y = Math.min(y, h - 1);
                 }
-                if (c[0].equals("izq")) { snap(Integer.parseInt(c[3]), x, y, dp); continue; }
-                if (c[0].equals("sobre")) { if (!derPulsado && escritorio) { rx = x; ry = y; mover(android.view.MotionEvent.ACTION_HOVER_MOVE, x, y, 0, 0); hover = true; } continue; }
+                if (c[0].equals("izq")) { snap(Integer.parseInt(c[3]), x, y, dp); izquierdo(Integer.parseInt(c[3]), x, y); continue; }
+                if (c[0].equals("sobre")) { if (!derPulsado && !izqPulsado && escritorio) { rx = x; ry = y; mover(android.view.MotionEvent.ACTION_HOVER_MOVE, x, y, 0, 0); hover = true; } continue; }
                 int S = android.view.MotionEvent.BUTTON_SECONDARY;
                 if (c[3].equals("1")) {
-                    if (derPulsado) try { soltarDer(); } catch (Exception e) { Log.w(TAG, "raton: soltar el anterior " + e); }   // se perdió su "soltar"; si no se deja, el DOWN nuevo lo sustituye (sigue "pulsado" si este también falla)
+                    if (izqPulsado) continue;   // derecho durante un arrastre con el izquierdo: se ignora (un solo puntero; su soltar no hará nada)
+                    if (derPulsado) try { soltarDer(); } catch (Exception e) { Log.w(TAG, "raton: soltar el anterior " + e); }
+                    if (izqPulsado) try { soltarIzq(); } catch (Exception e) { Log.w(TAG, "raton: soltar el izquierdo " + e); }   // un solo puntero: nunca dos DOWN seguidos   // se perdió su "soltar"; si no se deja, el DOWN nuevo lo sustituye (sigue "pulsado" si este también falla)
                     salirHover();   // como un ratón real: sin hover durante el clic
                     rx = x; ry = y; derT = android.os.SystemClock.uptimeMillis();
                     mover(android.view.MotionEvent.ACTION_DOWN, x, y, S, 0);
@@ -1601,6 +1624,34 @@ public class Agente {
                 } else if (derPulsado) { rx = x; ry = y; soltarDer(); }   // sin botón pulsado (el Visor descartó la pulsación), un "soltar" no hace nada
             } catch (Exception e) { Log.w(TAG, "raton " + ev + ": " + e); }
         }
+    }
+    /** Botón izquierdo del modo escritorio como ratón de Android (F7/plan/raton_izq_114.md): antes salía como dedo y los arrastres con
+     *  ratón de la barra y de Inicio (isFromSource(SOURCE_MOUSE)) no llegaban con un ratón real. Con cerrojoRaton. */
+    static void izquierdo(int fase, int x, int y) throws Exception {
+        int P = android.view.MotionEvent.BUTTON_PRIMARY;
+        if (fase == 0) {
+            if (izqPulsado) try { soltarIzq(); } catch (Exception e) { Log.w(TAG, "raton: soltar el izquierdo anterior " + e); }   // se perdió su soltar
+            if (derPulsado) try { soltarDer(); } catch (Exception e) { Log.w(TAG, "raton: soltar el derecho " + e); }
+            salirHover();
+            rx = x; ry = y; derT = android.os.SystemClock.uptimeMillis();
+            mover(android.view.MotionEvent.ACTION_DOWN, x, y, P, 0);
+            izqPulsado = true;   // solo si el DOWN entró
+            mover(android.view.MotionEvent.ACTION_BUTTON_PRESS, x, y, P, P);
+        } else if (izqPulsado) {   // sin pulsación (descartada o perdida), mover y soltar no hacen nada
+            rx = x; ry = y;
+            if (fase == 1) mover(android.view.MotionEvent.ACTION_MOVE, x, y, P, 0);
+            else if (fase == 3) cancelarIzq();
+            else { soltarIzq(); if (escritorio) { mover(android.view.MotionEvent.ACTION_HOVER_MOVE, x, y, 0, 0); hover = true; } }   // soltado y quieto: el hover vuelve sin esperar a moverlo
+        }
+    }
+    static void cancelarIzq() throws Exception {   // interrupción (captura perdida, fin de sesión, a tableta): sin clic donde esté el puntero
+        mover(android.view.MotionEvent.ACTION_CANCEL, rx, ry, android.view.MotionEvent.BUTTON_PRIMARY, 0);
+        izqPulsado = false;
+    }
+    static void soltarIzq() throws Exception {   // como soltarDer: si el UP no entra, sigue pulsado y se reintenta
+        try { mover(android.view.MotionEvent.ACTION_BUTTON_RELEASE, rx, ry, 0, android.view.MotionEvent.BUTTON_PRIMARY); } catch (Exception e) { Log.w(TAG, "raton: " + e); }
+        mover(android.view.MotionEvent.ACTION_UP, rx, ry, 0, 0);
+        izqPulsado = false;
     }
     static void soltarDer() throws Exception {   // si el UP no entra, sigue pulsado: el próximo soltar o el fin de sesión lo reintenta
         try { mover(android.view.MotionEvent.ACTION_BUTTON_RELEASE, rx, ry, 0, android.view.MotionEvent.BUTTON_SECONDARY); } catch (Exception e) { Log.w(TAG, "raton: " + e); }   // sin él, el UP suelta igual
@@ -1611,6 +1662,7 @@ public class Agente {
     static void soltarRaton() {
         synchronized (cerrojoRaton) {
             try { if (derPulsado) soltarDer(); } catch (Exception e) { Log.w(TAG, "raton: soltar " + e); }   // cada uno por su lado; lo que falle sigue marcado y se reintenta
+            try { if (izqPulsado) cancelarIzq(); } catch (Exception e) { Log.w(TAG, "raton: cancelar el izquierdo " + e); }
             try { salirHover(); } catch (Exception e) { Log.w(TAG, "raton: hover " + e); }
             if (snapVisto) alLauncher("snap", "ocultar");
             arrastre = -1; snapVisto = false;
@@ -1626,7 +1678,7 @@ public class Agente {
         android.view.MotionEvent.PointerCoords pc = new android.view.MotionEvent.PointerCoords();
         pc.x = x; pc.y = y;
         long t = android.os.SystemClock.uptimeMillis();
-        boolean pulsado = accion == android.view.MotionEvent.ACTION_DOWN || accion == android.view.MotionEvent.ACTION_UP || boton != 0;
+        boolean pulsado = accion == android.view.MotionEvent.ACTION_DOWN || accion == android.view.MotionEvent.ACTION_UP || boton != 0 || botones != 0;   // MOVE con botón: mismo downTime que su DOWN
         android.view.MotionEvent e = android.view.MotionEvent.obtain(pulsado ? derT : t, t, accion, 1, new android.view.MotionEvent.PointerProperties[]{pp},
                 new android.view.MotionEvent.PointerCoords[]{pc}, 0, botones, 1, 1, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0);
         try {
@@ -1638,7 +1690,7 @@ public class Agente {
     // (OrdenPanel "snap": mostrar,<taskId> | mover,x,y | soltar,x,y | ocultar) y, al soltar sobre una zona, pide "colocar". fase 0/1/2.
     static void snap(int fase, int x, int y, float dp) {
         try {
-            boolean vivo = fase != 0 && arrastre > 0 && escritorio;
+            boolean vivo = (fase == 1 || fase == 2) && arrastre > 0 && escritorio;   // 3 (cancelado): se va, como al soltar fuera
             if (snapVisto && (!vivo || fase == 1 && y > 200 * dp)) { snapVisto = false; alLauncher("snap", "ocultar"); }   // cancelado o de vuelta abajo: como Windows, se va
             else if (vivo && snapVisto) alLauncher("snap", (fase == 2 ? "soltar," : "mover,") + x + "," + y);
             else if (vivo && fase == 1 && y < Math.min(64 * dp, ay - 8 * dp)) { snapVisto = true; alLauncher("snap", "mostrar," + arrastre); alLauncher("snap", "mover," + x + "," + y); }

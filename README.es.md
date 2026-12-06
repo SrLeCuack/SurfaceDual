@@ -82,8 +82,10 @@ pantalla completa. Límite conocido: una ventana maximizada llega por debajo de 
 Windows + Tab o los tres dedos quietos.
 
 Atajos en el modo escritorio: Windows = ventana de todas las apps; Windows + izquierda/derecha = media pantalla; Windows +
-arriba/abajo = maximizar / restaurar o minimizar; Windows + D o tres dedos abajo = mostrar escritorio; Alt + Tab = selector de
-apps; Alt + F4 = cerrar la ventana. Al poner el teclado con Android delante puedes elegir **Modo escritorio Android**; al quitarlo
+arriba/abajo = maximizar / restaurar o minimizar; Windows + Z = diseños de Snap (mitades, tercios, cuartos); Windows + D o tres
+dedos abajo = mostrar escritorio; Alt + Tab = selector de apps; Alt + F4 = cerrar la ventana. Al pasar el ratón por una app de la
+barra se ve una vista previa de sus ventanas, y las apps ancladas se reordenan arrastrándolas. El menú Inicio ordena las apps en
+grupos; puedes crear, renombrar y borrar grupos y arrastrar apps de uno a otro. Al poner el teclado con Android delante puedes elegir **Modo escritorio Android**; al quitarlo
 se sale de él.
 
 ## Batería (medido en una Surface Pro 11, todo el equipo)
@@ -126,7 +128,7 @@ En esta prueba de lectura, Android gastó **un 38 % menos** que Edge en Windows.
 **¿Ya lo tienes instalado? Actualizar es igual de fácil:** descarga la versión nueva, descomprímela y haz doble clic en
 `instalador\Instalar.cmd` (o `instalador\Actualizar.cmd`). Detecta que Surface Dual ya está instalado y solo cambia los
 programas y la pantalla de inicio de Android. Tus apps y datos de Android se quedan igual. Si la versión nueva cambia algo dentro de Android, lo apaga
-una vez y lo rearma (5-10 minutos), conservando también tus apps y datos.
+una vez y lo rearma (10-15 minutos), conservando también tus apps y datos.
 
 **Actualizaciones automáticas (desde la 1.0.22):** al pasar a Android, Surface Dual consulta GitHub y te avisa de la versión
 nueva con sus novedades. "Actualizar ahora" descarga el `.zip` oficial, comprueba su SHA256 con el que publica GitHub y abre

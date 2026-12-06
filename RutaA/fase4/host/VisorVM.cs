@@ -225,13 +225,15 @@ class VisorVM : Form
         ok = ok && ControlesCompartidos.SumarVentana(null, "cerrar") == "cerrar" && ControlesCompartidos.SumarVentana("cerrar", "cerrar") == "cerrar;cerrar"
             && ControlesCompartidos.SumarVentana("izq;der;max", "abajo") == "izq;der;max;abajo" && ControlesCompartidos.SumarVentana("izq;der;max;abajo", "cerrar") == "izq;der;max;abajo";
         // Ratón: los movimientos del mismo tipo al final se funden; clics en orden; lleno (32), solo entra un soltar, y lo sustituye todo.
-        string r32 = string.Join(";", System.Linq.Enumerable.Repeat("der,1,1,1;der,1,1,0", 16));
+        string r32 = string.Join(";", System.Linq.Enumerable.Repeat("der,1,1,1;der,1,1,0", 16)), r29 = string.Join(";", System.Linq.Enumerable.Repeat("fuera", 29));
         ok = ok && ControlesCompartidos.SumarRaton(null, "sobre,1,2") == "sobre,1,2" && ControlesCompartidos.SumarRaton("sobre,1,2", "sobre,3,4") == "sobre,3,4"
             && ControlesCompartidos.SumarRaton("izq,1,1,0;izq,2,2,1", "izq,3,3,1") == "izq,1,1,0;izq,3,3,1" && ControlesCompartidos.SumarRaton("izq,3,3,1", "izq,3,3,2") == "izq,3,3,1;izq,3,3,2"
             && ControlesCompartidos.SumarRaton("sobre,1,2", "izq,1,2,1") == "sobre,1,2;izq,1,2,1" && ControlesCompartidos.SumarRaton("der,1,1,1", "der,1,1,0") == "der,1,1,1;der,1,1,0"
             && ControlesCompartidos.SumarRaton("fuera", "sobre,1,1") == "fuera;sobre,1,1" && ControlesCompartidos.SumarRaton(r32, "der,5,5,1") == r32
             && ControlesCompartidos.SumarRaton(r32, "izq,5,5,2") == "der,1,1,0;izq,5,5,2" && ControlesCompartidos.SumarRaton(r32, "sobre,5,5") == r32
-            && ControlesCompartidos.SumarRaton(r32 + ";izq,1,1,2;fuera", "der,5,5,0") == "der,1,1,0;izq,1,1,2;fuera;der,5,5,0";
+            && ControlesCompartidos.SumarRaton(r32 + ";izq,1,1,2;fuera", "der,5,5,0") == "der,1,1,0;izq,1,1,2;fuera;der,5,5,0"
+            && ControlesCompartidos.SumarRaton(r32, "izq,5,5,3") == "der,1,1,0;izq,5,5,3" && ControlesCompartidos.SumarRaton(r32, "izq,5,5,0") == r32
+            && ControlesCompartidos.SumarRaton(r29, "izq,5,5,0") == r29 + ";izq,5,5,0" && ControlesCompartidos.SumarRaton(r29 + ";fuera", "izq,5,5,0") == r29 + ";fuera";   // cancelar entra; una pulsación con la cola llena no (Raton da false: sale como toque)
         ok = ok && ControlesCompartidos.SumarSelector(null, "mover,1") == "mover,1" && ControlesCompartidos.SumarSelector("mover,1", "mover,2") == "mover,2"
             && ControlesCompartidos.SumarSelector("soltar,2", "empezar,0") == "soltar,2;empezar,0" && ControlesCompartidos.SumarSelector("soltar,2;empezar,0", "mover,1") == "soltar,2;mover,1"
             && ControlesCompartidos.SumarSelector("soltar,2;cancelar,-1", "empezar,0") == "cancelar,-1;empezar,0";
@@ -799,7 +801,7 @@ class VisorVM : Form
     {
         foreach (int k in teclasAbajo) EnviarToque(3u, k, Point.Empty, 0);
         teclasAbajo.Clear();
-        Raton(MouseButtons.Right, 2, FueraRaton); Raton(MouseButtons.Left, 2, FueraRaton); Raton(MouseButtons.None, 1, FueraRaton);   // su "arriba" ya no llegaría aquí
+        Raton(MouseButtons.Right, 2, FueraRaton); CancelarIzq(); Raton(MouseButtons.None, 1, FueraRaton);   // su "arriba" ya no llegaría aquí; el izquierdo se cancela (sin clic)
         tabVuelta = teclas.TabPulsado;   // Win+Tab a Windows: la repetición de ese Tab no debe traer de vuelta a Android
         if (teclas.Olvidar()) ControlesCompartidos.Enviar("selector", "cancelar,0");   // sin el "arriba" de Alt, la tira de Alt+Tab no se cerraría
         if (diferido != null) diferido.Stop();   // el 120 Hz pendiente de OnActivated ya no corresponde
@@ -1064,24 +1066,43 @@ class VisorVM : Form
     }
 
     // Ratón (sin pantalla táctil): botón izquierdo = un dedo en la ranura 9.
-    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) EnviarToque(0, 9, e.Location); Raton(e.Button, 0, e.Location); base.OnMouseDown(e); }
-    protected override void OnMouseMove(MouseEventArgs e) { if (e.Button == MouseButtons.Left) EnviarToque(1, 9, e.Location); Raton(e.Button, 1, e.Location); base.OnMouseMove(e); }
-    protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Left) EnviarToque(2, 9, e.Location); Raton(e.Button, 2, e.Location); base.OnMouseUp(e); }
+    // Izquierdo: en modo escritorio, ratón de Android (izqRaton, lo inyecta el agente); si no, el toque de siempre (ranura 9). F7/plan/raton_izq_114.md
+    // toqueIzq: esta pulsación salió como toque; tras cancelar un arrastre de ratón, nada más hasta la siguiente pulsación (un MOVE táctil suelto crearía un dedo).
+    bool toqueIzq; Point puntoToque;
+    protected override void OnMouseDown(MouseEventArgs e) { Raton(e.Button, 0, e.Location); if (e.Button == MouseButtons.Left) { toqueIzq = !izqRaton; puntoToque = e.Location; if (toqueIzq) EnviarToque(0, 9, e.Location); } base.OnMouseDown(e); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool izq = (e.Button & MouseButtons.Left) != 0;   // con el derecho también pulsado, el izquierdo sigue siendo el arrastre
+        if (izq && toqueIzq) { puntoToque = e.Location; EnviarToque(1, 9, e.Location); }
+        Raton(izq ? MouseButtons.Left : e.Button, 1, e.Location); base.OnMouseMove(e);
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { Raton(e.Button, 2, e.Location); if (e.Button == MouseButtons.Left && toqueIzq) { toqueIzq = false; EnviarToque(2, 9, e.Location); } base.OnMouseUp(e); }
     protected override void OnMouseLeave(EventArgs e) { Raton(MouseButtons.None, 1, FueraRaton); base.OnMouseLeave(e); }
+    // Captura perdida con el izquierdo pulsado (otra ventana, Alt+Tab): Android cancela el arrastre, sin clic. Tras un soltar normal izqRaton ya es false (WinForms suelta la captura después de OnMouseUp).
+    protected override void OnMouseCaptureChanged(EventArgs e) { CancelarIzq(); base.OnMouseCaptureChanged(e); }
+    void CancelarIzq()
+    {
+        if (izqRaton) { izqRaton = false; ControlesCompartidos.Raton("izq," + puntoRaton.X + "," + puntoRaton.Y + ",3"); }
+        if (toqueIzq) { toqueIzq = false; EnviarToque(2, 9, puntoToque); }   // el dedo de la ranura 9 no se queda puesto (su soltar ya no llegará aquí)
+    }
 
     // Ratón real hacia Android (F7/plan/escritorio_112_tandaFG.md): además del toque de siempre, al agente (4449) "raton der,x,y,1|0" siempre y, en modo
     // escritorio, "raton izq,x,y,0|1|2", "raton sobre,x,y" (sin botones, 30 por segundo como mucho y solo si cambió) y "raton fuera". Píxeles de Android
     // girado, como la rueda: el agente los inyecta como SOURCE_MOUSE.
-    static readonly Point FueraRaton = new Point(-1, -1);   // fuera de cualquier Destino: suelta lo pulsado en el último punto y manda "fuera"
+    static readonly Point FueraRaton = new Point(int.MinValue, int.MinValue);   // nunca una posición real (con captura, (-1,-1) sí lo es)   // fuera de cualquier Destino: suelta lo pulsado en el último punto y manda "fuera"
     bool derRaton, izqRaton, sobreRaton; int tSobre; Point puntoRaton;   // tSobre: último movimiento enviado (paso por encima o arrastre)
     void Raton(MouseButtons b, int fase, Point c)   // fase: 0 pulsar, 1 mover, 2 soltar
     {
         // movimientos: nada que hacer (fuera del modo, sin arrastre) o antes de 33 ms, sin calcular el punto (hasta 1000 por segundo)
         if (fase == 1 && c != FueraRaton && (b == MouseButtons.Left ? !izqRaton : b == MouseButtons.None ? !ControlesCompartidos.Escritorio && !sobreRaton : true)) return;
-        if (fase == 1 && c != FueraRaton && Environment.TickCount - tSobre < 33) return;
-        Point a; bool dentro = PuntoAndroid(c, Destino(), ancho, alto, out a);
+        if (fase == 1 && c != FueraRaton && Environment.TickCount - tSobre < (b == MouseButtons.Left ? 8 : 33)) return;   // arrastre con el izquierdo: ventanas e iconos siguen al puntero (125 por segundo)
+        Rectangle dF = Destino(); bool fueraImagen = c != FueraRaton && !dF.Contains(c);
+        if (b == MouseButtons.Left && fase != 0 && izqRaton && c != FueraRaton && dF.Width > 0 && dF.Height > 0)   // arrastre que sale de la imagen: sigue por su borde (Snap ve el cruce de arriba)
+            c = new Point(Math.Max(dF.Left, Math.Min(dF.Right - 1, c.X)), Math.Max(dF.Top, Math.Min(dF.Bottom - 1, c.Y)));
+        Point a; bool dentro = PuntoAndroid(c, dF, ancho, alto, out a);
         if (b == MouseButtons.Right)
         {
+            if (fase == 0 && izqRaton) { CancelarIzq(); return; }   // derecho durante un arrastre con el izquierdo: lo cancela, como el Explorador de Windows
             if (fase == 1 || (fase == 0 ? !dentro || derRaton : !derRaton)) return;   // se suelta solo lo que se pulsó, esté donde esté
             derRaton = fase == 0; if (dentro) puntoRaton = a;
             ControlesCompartidos.Raton("der," + puntoRaton.X + "," + puntoRaton.Y + "," + (derRaton ? 1 : 0));
@@ -1090,7 +1111,10 @@ class VisorVM : Form
         {
             if (fase == 0 ? !dentro || !ControlesCompartidos.Escritorio : !izqRaton) return;   // el arrastre empezado sigue aunque cambie el modo
             izqRaton = fase != 2; if (dentro) puntoRaton = a; tSobre = Environment.TickCount;
-            ControlesCompartidos.Raton("izq," + puntoRaton.X + "," + puntoRaton.Y + "," + fase);
+            if (fase == 0) Tocado();   // 120 Hz al pulsar, como con el toque que sustituye
+            int f = fase == 2 && fueraImagen ? 3 : fase;   // soltar fuera de la imagen no pulsa lo que quedó debajo del borde (como un botón de Windows): cancela
+            if (!ControlesCompartidos.Raton("izq," + puntoRaton.X + "," + puntoRaton.Y + "," + f) && fase == 0) izqRaton = false;   // sin agente: sale como toque
+            if (fase == 2) sobreRaton = !fueraImagen;   // soltado dentro, el agente vuelve al hover (el próximo "fuera" lo quita); cancelado fuera, no lo pone
         }
         else if (b == MouseButtons.None)
         {

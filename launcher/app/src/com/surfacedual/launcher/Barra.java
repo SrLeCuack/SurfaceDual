@@ -622,6 +622,7 @@ final class Barra {
         b.setOnTouchListener((v, e) -> {
             int a = e.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN && (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {   // clic derecho
+                x0[1] = 0; x0[2] = 0;   // el resto de este clic no es del izquierdo
                 if (menu != null) menu.accept(v, e);
                 return true;
             }
@@ -630,6 +631,7 @@ final class Barra {
                 if (x0[2] == 1 && b.icono != null && b.icono.comp != null) v.getParent().requestDisallowInterceptTouchEvent(true);   // anclada: el HorizontalScrollView no se lleva el arrastre (cortaba a 16 px)
                 b.setLongClickable(menu != null && !e.isFromSource(android.view.InputDevice.SOURCE_MOUSE));   // con ratón, mantener no abre el menú (Windows): arrastra
                 v.animate().scaleX(.9f).scaleY(.9f).setDuration(Fluent.MICRO);
+                if (x0[2] == 1) return true;   // ratón: el gesto es nuestro. View armaría el "mantener" por la ayuda (tooltip) aunque no sea long-clickable y, con un arrastre lento, abría el menú al soltar (fallo E7)
             } else if (a == MotionEvent.ACTION_MOVE && x0[2] == 1 && b.icono != null && b.icono.comp != null) {   // anclada: se arrastra por la barra (dueño, 5/12/2026)
                 float dx = e.getRawX() - x0[0];
                 if (x0[1] == 0 && Math.abs(dx) > android.view.ViewConfiguration.get(p.ctx).getScaledTouchSlop()) { x0[1] = 1; v.cancelLongPress(); quitarPrevia(); }
@@ -641,8 +643,12 @@ final class Barra {
                     if (a == MotionEvent.ACTION_UP) soltar((Boton) v, e.getRawX());
                     return true;
                 }
+                if (x0[2] == 1) {   // clic de ratón sin arrastre: al soltar dentro, como un botón de Windows
+                    if (a == MotionEvent.ACTION_UP && e.getX() >= 0 && e.getY() >= 0 && e.getX() < v.getWidth() && e.getY() < v.getHeight()) v.performClick();
+                    return true;
+                }
             }
-            return false;
+            return x0[2] == 1;
         });
         if (menu != null) b.setOnLongClickListener(v -> { menu.accept(v, null); return true; });
         return b;

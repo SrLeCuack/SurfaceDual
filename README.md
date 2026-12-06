@@ -82,7 +82,10 @@ your notifications). Outside desktop mode Android stays a full-screen tablet. Kn
 the taskbar. To go back to Windows, use Windows + Tab or the three-finger hold.
 
 Shortcuts in desktop mode: Windows = all-apps window; Windows + left/right = snap to half; Windows + up/down = maximize /
-restore or minimize; Windows + D or three fingers down = show desktop; Alt + Tab = app switcher; Alt + F4 = close the window.
+restore or minimize; Windows + Z = Snap layouts (halves, thirds, quarters); Windows + D or three fingers down = show desktop;
+Alt + Tab = app switcher; Alt + F4 = close the window. Hovering a taskbar app shows a preview of its windows, and you can drag
+pinned apps to reorder them. The Start menu sorts apps into groups; you can create, rename and delete groups and drag apps
+between them.
 When you attach the keyboard with Android in front you can choose **Android desktop mode**; detaching the keyboard leaves it.
 
 ## Battery (measured on a Surface Pro 11, whole device)
@@ -125,7 +128,7 @@ In this reading test, Android used **38 % less** power than Edge on Windows. You
 **Already installed? Updating is just as easy:** download the new version, extract it and double-click `instalador\Instalar.cmd`
 (or `instalador\Actualizar.cmd`). It notices Surface Dual is already installed and only replaces the programs and the
 Android home screen. Your Android apps and data stay as they are. If the new version changes something inside Android,
-it shuts Android down once and rebuilds it (5-10 minutes), still keeping your apps and data.
+it shuts Android down once and rebuilds it (10-15 minutes), still keeping your apps and data.
 
 **Automatic updates (since 1.0.22):** when you switch to Android, Surface Dual checks GitHub and tells you about a new
 version and what's new. "Update now" downloads the official `.zip`, checks its SHA256 against the one GitHub publishes and

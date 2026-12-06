@@ -589,7 +589,7 @@ class Paneles {
                 if (!raton) return false;   // con el dedo: mantener = menú, deslizar = desplazar
                 if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     d[0] = e.getX(); d[1] = e.getY(); arrastre[0] = false;
-                    if ((e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) { mostrarMenuGrupo(v, clave, rehacer); return true; }   // hueco de la tarjeta
+                    if ((e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) { arrastre[0] = true; mostrarMenuGrupo(v, clave, rehacer); return true; }   // hueco de la tarjeta; arrastre: el resto del clic también es nuestro (su UP en la rejilla abría la última app tocada, medido 5/12)
                     v.getParent().requestDisallowInterceptTouchEvent(true);   // el ScrollView no se lleva el arrastre (con ratón, la rueda desplaza)
                     return false;
                 }
@@ -656,6 +656,10 @@ class Paneles {
                     })
                     .setNegativeButton(Idioma.t("Cancelar", "Cancel"), null).create();
             d.setView(e, dp(20), dp(8), dp(20), 0);   // con margen, como el resto de diálogos
+            e.setOnEditorActionListener((v, a, k) -> {   // Enter acepta, como Windows (antes pasaba el foco a "Cancelar")
+                if (k == null || k.getAction() == android.view.KeyEvent.ACTION_DOWN) d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                return true;
+            });
             superponer(d);
             return true;
         });
