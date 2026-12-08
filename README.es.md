@@ -188,6 +188,26 @@ de WSL de Microsoft). La gráfica se comparte con GPU-P y Mesa (D3D12). El Visor
 toque, el lápiz y el teclado; varios ayudantes conectan el sonido, la cámara, los sensores y las carpetas por vsock.
 La imagen de Android se descarga de Google en tu equipo, con tu aceptación: este repositorio no contiene nada de Google.
 
+## Proyectos relacionados
+
+Otros proyectos independientes trabajan en el mismo problema, cada uno a su manera; alguno puede encajarte mejor. Lista
+compartida con [WSA-Reborn](https://github.com/likemusic/WSA-Reborn#related-projects) ([#15](../../issues/15)); mira en cada proyecto qué admite.
+
+Android más nuevo sobre el anfitrión de WSA de Microsoft:
+
+- [likemusic/WSA-Reborn](https://github.com/likemusic/WSA-Reborn)
+- [wesmar/wsa-next](https://github.com/wesmar/wsa-next)
+- [Ognisty321/WSA-AOSP](https://github.com/Ognisty321/WSA-AOSP)
+- [JasonHuang79/WSA-AOSP16](https://github.com/JasonHuang79/WSA-AOSP16)
+
+Apps de Android en el escritorio sin el anfitrión de Microsoft:
+
+- [thisisthepy/desktop-subsystem-for-android](https://github.com/thisisthepy/desktop-subsystem-for-android)
+- [RoutineMiku/apkstart](https://github.com/RoutineMiku/apkstart)
+- [harkhowalia-1/MacSubsystemForAndroid](https://github.com/harkhowalia-1/MacSubsystemForAndroid)
+
+WSA original (Android 13), compilaciones y herramientas: [MustardChef/WSABuilds](https://github.com/MustardChef/WSABuilds), [LSPosed/MagiskOnWSALocal](https://github.com/LSPosed/MagiskOnWSALocal), [wesmar/WSAPatch](https://github.com/wesmar/WSAPatch), [cinit/WSAPatch](https://github.com/cinit/WSAPatch), [WSA-Community/WSA-Linux-Kernel](https://github.com/WSA-Community/WSA-Linux-Kernel), [Will0wn/WSALoader](https://github.com/Will0wn/WSALoader).
+
 ## Apoyar el proyecto
 
 Si te resulta útil, puedes apoyarlo con el botón **Sponsor** de este repositorio. ¡Gracias!

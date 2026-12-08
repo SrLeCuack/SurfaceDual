@@ -187,6 +187,26 @@ The GPU is shared through GPU-P and Mesa (D3D12). The Windows Viewer shows the s
 small helpers connect sound, camera, sensors and folders over vsock. The Android image is downloaded from Google on your own
 device, with your consent: this repository contains nothing from Google.
 
+## Related projects
+
+Other independent projects work on the same problem, each in its own way; one of them may fit you better. List shared with
+[WSA-Reborn](https://github.com/likemusic/WSA-Reborn#related-projects) ([#15](../../issues/15)); see each project for what it supports.
+
+Newer Android on Microsoft's WSA host:
+
+- [likemusic/WSA-Reborn](https://github.com/likemusic/WSA-Reborn)
+- [wesmar/wsa-next](https://github.com/wesmar/wsa-next)
+- [Ognisty321/WSA-AOSP](https://github.com/Ognisty321/WSA-AOSP)
+- [JasonHuang79/WSA-AOSP16](https://github.com/JasonHuang79/WSA-AOSP16)
+
+Android apps on the desktop without Microsoft's host:
+
+- [thisisthepy/desktop-subsystem-for-android](https://github.com/thisisthepy/desktop-subsystem-for-android)
+- [RoutineMiku/apkstart](https://github.com/RoutineMiku/apkstart)
+- [harkhowalia-1/MacSubsystemForAndroid](https://github.com/harkhowalia-1/MacSubsystemForAndroid)
+
+Stock WSA (Android 13) builds and tools: [MustardChef/WSABuilds](https://github.com/MustardChef/WSABuilds), [LSPosed/MagiskOnWSALocal](https://github.com/LSPosed/MagiskOnWSALocal), [wesmar/WSAPatch](https://github.com/wesmar/WSAPatch), [cinit/WSAPatch](https://github.com/cinit/WSAPatch), [WSA-Community/WSA-Linux-Kernel](https://github.com/WSA-Community/WSA-Linux-Kernel), [Will0wn/WSALoader](https://github.com/Will0wn/WSALoader).
+
 ## Support the project
 
 If you find it useful, you can support it with this repository's **Sponsor** button. Thank you!
