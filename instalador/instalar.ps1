@@ -119,21 +119,29 @@ if (-not $e.HyperV) {
   Hacer (T 'activar la característica Hyper-V (DISM /Enable-Feature Microsoft-Hyper-V /All)' 'enable the Hyper-V feature (DISM /Enable-Feature Microsoft-Hyper-V /All)') {
     try { Dism '/Enable-Feature /FeatureName:Microsoft-Hyper-V /All' }
     catch {
-      if (-not $casa -or "$_" -notmatch '\b14107\b') { throw }
+      if (-not $casa -or "$_" -notmatch '\b14107\b|-2146498548\b') { throw }
       # 14107 = falta un miembro de la transacción (piezas de Windows): RestoreHealth intenta reponerlas desde Windows
-      # Update (la solución que se da para este error) y se repite todo una vez.
-      Di (T '  Windows no tiene todas las piezas que necesita Hyper-V. Se intentará reparar Windows (DISM /RestoreHealth): 10-30 minutos, necesita Internet, y la ventana puede parecer detenida; no la cierre...' '  Windows is missing some pieces Hyper-V needs. It will try to repair Windows (DISM /RestoreHealth): 10-30 minutes, needs Internet, and the window may look stuck; do not close it...') Yellow
-      try { Dism '/Cleanup-Image /RestoreHealth'; & $anadir; Dism '/Enable-Feature /FeatureName:Microsoft-Hyper-V /All' }
+      # Update (la solución que se da para este error) y se repite todo una vez. -2146498548 = 0x800F080C ("Microsoft-Hyper-V
+      # is unknown"): probablemente la misma causa vista desde Enable-Feature, cuando no entró el paquete ClientEdition (hipótesis:
+      # probador 7/12, dism.log con 6 paquetes 0x8007371B = 14107 y ClientEdition 0x80070490; sin su CBS.log no se sabe qué
+      # componente falta; F7/plan/dism_800f080c.md).
+      Di (T '  Hyper-V no se pudo activar; puede que a Windows le falten piezas. Se intentará reparar Windows (DISM /RestoreHealth): 10-30 minutos, necesita Internet, y la ventana puede parecer detenida; no la cierre...' '  Hyper-V could not be enabled; Windows may be missing some pieces. It will try to repair Windows (DISM /RestoreHealth): 10-30 minutes, needs Internet, and the window may look stuck; do not close it...') Yellow
+      # La reparación y el segundo intento fallan por cosas distintas: el aviso dice cuál (revisión GPT, F7/plan/dism_gpt_rev.md).
+      $reparo = $null; try { Dism '/Cleanup-Image /RestoreHealth' } catch { $reparo = "$_" }
+      try { if ($reparo) { throw $reparo }; & $anadir; Dism '/Enable-Feature /FeatureName:Microsoft-Hyper-V /All' }
       catch {
+        if ($reparo) { Di (T '  La reparación de Windows (RestoreHealth) no terminó; compruebe que hay Internet. Si lo hay, siga estos pasos.' '  The Windows repair (RestoreHealth) did not finish; check that you are online. If you are, follow these steps.') Yellow }
+        else { Di (T '  La reparación de Windows terminó, pero Hyper-V sigue sin activarse en este Windows Home.' '  The Windows repair finished, but Hyper-V still cannot be enabled on this Windows Home.') Yellow }
         # Medido en un probador (CBS.log, 21/11): "winner missing files" de los componentes de Hyper-V 26100.1746 (Windows
         # borró sus archivos y dejó la lista) y RestoreHealth 0x800F0915. Vía gratis que PUEDE reponerlos (una instalación limpia
         # de Home sí los trae: así se activó en este equipo) sin perder nada: reinstalar la misma versión de Windows desde
         # Configuración (KB5036436); no garantizada (Codex/Gemini, F7/plan/rev_1011_*.md). La segura y oficial: Windows 11 Pro.
-        Pasos (T 'A Windows le faltan archivos de Hyper-V y la reparación automática no los repuso. Puede intentar esto (conserva sus apps, archivos y ajustes; puede tardar una hora o más):' 'Windows is missing some Hyper-V files and the automatic repair did not restore them. You can try this (keeps your apps, files and settings; it may take an hour or more):') @(
+        Pasos (T 'Hyper-V sigue sin activarse. Puede probar estos pasos (conservan sus apps, archivos y ajustes; pueden tardar una hora o más):' 'Hyper-V is still disabled. You can try these steps (they keep your apps, files and settings; they may take an hour or more):') @(
           (T 'Abra Configuración > Sistema > Recuperación.' 'Open Settings > System > Recovery.'),
           (T 'En "Solucionar problemas con Windows Update", pulse "Reinstalar ahora" y luego "Aceptar". Deje el equipo enchufado y con Internet.' 'Under "Fix problems using Windows Update", click "Reinstall now" and then "OK". Keep the PC plugged in and online.'),
           (T 'Cuando Windows termine y se reinicie, abra otra vez Instalar.cmd: sigue donde se quedó.' 'When Windows finishes and restarts, open Instalar.cmd again: it continues where it stopped.'),
-          (T 'Si esa opción no aparece o aun así falla, la vía oficial y segura es Windows 11 Pro (Configuración > Sistema > Activación > Actualizar edición), que trae Hyper-V.' 'If that option is missing or it still fails, the official and reliable way is Windows 11 Pro (Settings > System > Activation > Upgrade your edition), which includes Hyper-V.'))
+          (T 'Si esa opción no aparece o aun así falla, la vía oficial y segura es Windows 11 Pro (Configuración > Sistema > Activación > Actualizar edición), que trae Hyper-V.' 'If that option is missing or it still fails, the official and reliable way is Windows 11 Pro (Settings > System > Activation > Upgrade your edition), which includes Hyper-V.'),
+          (T 'Si quiere que lo revisemos: abra un aviso en https://github.com/SrLeCuack/SurfaceDual/issues y adjunte estos dos archivos: C:\Windows\Logs\DISM\dism.log y C:\Windows\Logs\CBS\CBS.log.' 'If you want us to look at it: open an issue at https://github.com/SrLeCuack/SurfaceDual/issues and attach these two files: C:\Windows\Logs\DISM\dism.log and C:\Windows\Logs\CBS\CBS.log.'))
         throw (T "No se pudo reparar ni activar Hyper-V (ver los pasos de arriba). Detalle: $_" "Hyper-V could not be repaired or enabled (see the steps above). Details: $_")
       }
     }

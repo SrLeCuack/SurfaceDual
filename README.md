@@ -68,7 +68,7 @@ It is an alternative to Windows Subsystem for Android (WSA), which Microsoft dis
 | Key | What it does |
 |---|---|
 | Windows | Home; on the home screen, the all-apps window |
-| Windows + Tab | To Windows (Android pauses); from Windows, back to Android instead of Task View (`HKCU\Software\SurfaceDual\WinTab` = 0 turns it off) |
+| Windows + Tab | To Windows (Android pauses); from Windows, back to Android instead of Task View (untick "Win + Tab switches between Windows and Android" in the tray icon menu to get Task View back) |
 | Copilot | Android's assistant ("Ask Gemini") |
 | Print Screen, Windows + Shift + S | Android screenshot (F8 with Fn is unchanged) |
 

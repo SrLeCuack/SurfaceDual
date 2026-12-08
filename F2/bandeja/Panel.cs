@@ -60,6 +60,17 @@ static partial class Bandeja
         get { return ((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "AutoApagarMin", 60) as int?) ?? 60) > 0; }
         set { Microsoft.Win32.Registry.SetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "AutoApagarMin", value ? 60 : 0); }
     }
+    // Win+Tab entre Windows y Android (1.1.5, pedido de un probador: quiere la Vista de tareas). Avisa al Visor, que lo guarda en memoria (TeclasVisor.WinTab).
+    static bool WinTabAndroid
+    {
+        get { return ((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "WinTab", 1) as int?) ?? 1) != 0; }
+        set
+        {
+            Microsoft.Win32.Registry.SetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "WinTab", value ? 1 : 0);
+            System.Threading.EventWaitHandle e;   // sin Visor abierto no hay evento: lo leerá al arrancar
+            if (System.Threading.EventWaitHandle.TryOpenExisting(@"Local\SurfaceDualVisorVM.WinTab", out e)) using (e) e.Set();
+        }
+    }
 
     // Brillo por WMI (root\wmi, WmiMonitorBrightness / WmiSetBrightness, como lo hace Windows). Cada llamada tarda
     // decenas de ms: un solo hilo aplica siempre el último valor pedido y descarta los intermedios al arrastrar.

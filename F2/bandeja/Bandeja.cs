@@ -120,7 +120,10 @@ static partial class Bandeja   // el panel rápido está en Panel.cs
         var autoApagar = new ToolStripMenuItem(Idioma.T("Apagar Android tras 1 hora suspendido", "Shut down Android after 1 hour suspended")) { CheckOnClick = true, Checked = AutoApagar };
         autoApagar.CheckedChanged += (s, e) => AutoApagar = autoApagar.Checked;
         menu.Items.Add(autoApagar);
-        menu.Opening += (s, e) => { auto.Checked = Automatico; autoApagar.Checked = AutoApagar; };   // el panel también los cambia
+        var winTab = new ToolStripMenuItem(Idioma.T("Win + Tab cambia entre Windows y Android", "Win + Tab switches between Windows and Android")) { CheckOnClick = true, Checked = WinTabAndroid };
+        winTab.CheckedChanged += (s, e) => WinTabAndroid = winTab.Checked;   // apagado: la Vista de tareas de Windows
+        menu.Items.Add(winTab);
+        menu.Opening += (s, e) => { auto.Checked = Automatico; autoApagar.Checked = AutoApagar; winTab.Checked = WinTabAndroid; };   // el panel también los cambia
         // Estado de Android en el texto del icono, consultado al pasar por encima (sin sondeo).
         int ultimaConsulta = Environment.TickCount - 10000;
         icono.MouseMove += (s, e) =>

@@ -73,6 +73,7 @@ class VisorVM : Form
 
     public VisorVM(Guid vm)
     {
+        TeclasVisor.WinTab = TeclasVisor.LeerWinTab();   // fuera de los ganchos (un gancho lento lo quita Windows) y con el evento WinTab ya creado: no se pierde un cambio de la Bandeja
         vmId = vm; vmPausada.Reset();   // un Visor anterior pudo morir con la VM en pausa: la señal vieja la retienen los Hv* vivos
         Text = "VisorVM";
         FormBorderStyle = FormBorderStyle.None;
@@ -107,6 +108,7 @@ class VisorVM : Form
         Fondo.Iniciar();   // el fondo de Windows, al launcher que lo pida (Fondo.cs)
         Microsoft.Win32.SystemEvents.SessionSwitch += (s, e) =>
         {
+            if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) tabVuelta = false;   // un Tab retenido que se soltó en la pantalla de bloqueo: su "arriba" no llegó al gancho
             // Desbloqueo con Android ya oculto (teclado puesto en la pantalla de bloqueo): sin esto "bloqueado" quedaba en true y,
             // con Android otra vez delante, tras un reposo la VM no se reanudaba y un "reposo" del agente la pausaba.
             if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock && bloqueado && !visible.WaitOne(0)) { bloqueado = false; ControlesCompartidos.Enviar("bloqueo", "0"); return; }
@@ -719,8 +721,7 @@ class VisorVM : Form
     IntPtr ganchoVuelta; GanchoTeclado cbVuelta; bool tabVuelta;
     void PonerGanchoVuelta()
     {
-        teclas.WinTab = ((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "WinTab", 1) as int?) ?? 1) != 0;
-        if (teclas.WinTab) { cbVuelta = Vuelta; ganchoVuelta = SetWindowsHookEx(13, cbVuelta, GetModuleHandle(null), 0); }
+        cbVuelta = Vuelta; ganchoVuelta = SetWindowsHookEx(13, cbVuelta, GetModuleHandle(null), 0);   // siempre: la casilla de la Bandeja puede cambiar con el Visor abierto
     }
     IntPtr Vuelta(int codigo, IntPtr mensaje, IntPtr datos)
     {
@@ -728,7 +729,9 @@ class VisorVM : Form
         {
             var t = (TeclaLL)Marshal.PtrToStructure(datos, typeof(TeclaLL));
             int msg = mensaje.ToInt32(); bool abajo = msg == 0x100 || msg == 0x104;
-            if (t.vk == 0x09 && t.extra != marcaPropia && (tabVuelta || abajo && (GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0)))
+            // GetAsyncKeyState(Tab) aquí es el estado de antes de esta tecla (doc. de LowLevelKeyboardProc): si Windows ya tiene el Tab abajo
+            // (casilla encendida a medias, o Tab que pasó por el otro gancho), su repetición no empieza un Win+Tab: se quedaría sin su "arriba".
+            if (t.vk == 0x09 && t.extra != marcaPropia && (tabVuelta || abajo && GetAsyncKeyState(0x09) >= 0 && TeclasVisor.WinTab && (GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0)))
             {
                 if (abajo && !tabVuelta) { keybd_event(0xE8, 0, 0, marcaPropia); keybd_event(0xE8, 0, 2, marcaPropia); BeginInvoke((Action)(() => Cambiar(true))); }   // sin la máscara, soltar Win abriría Inicio
                 tabVuelta = abajo; return (IntPtr)1;
@@ -799,10 +802,11 @@ class VisorVM : Form
     readonly System.Collections.Generic.HashSet<int> teclasAbajo = new System.Collections.Generic.HashSet<int>();
     protected override void OnDeactivate(EventArgs e)
     {
+        bool tabEnAndroid = teclasAbajo.Contains(15);   // KEY_TAB: Windows no lo vio bajar; su repetición no es un Win+Tab nuevo
         foreach (int k in teclasAbajo) EnviarToque(3u, k, Point.Empty, 0);
         teclasAbajo.Clear();
         Raton(MouseButtons.Right, 2, FueraRaton); CancelarIzq(); Raton(MouseButtons.None, 1, FueraRaton);   // su "arriba" ya no llegaría aquí; el izquierdo se cancela (sin clic)
-        tabVuelta = teclas.TabPulsado;   // Win+Tab a Windows: la repetición de ese Tab no debe traer de vuelta a Android
+        tabVuelta = teclas.TabPulsado || tabEnAndroid;   // Win+Tab a Windows: la repetición de ese Tab no debe traer de vuelta a Android
         if (teclas.Olvidar()) ControlesCompartidos.Enviar("selector", "cancelar,0");   // sin el "arriba" de Alt, la tira de Alt+Tab no se cerraría
         if (diferido != null) diferido.Stop();   // el 120 Hz pendiente de OnActivated ya no corresponde
         Gancho(false);
@@ -1218,13 +1222,15 @@ class VisorVM : Form
     // Modo escritorio de Android (F7/plan/modo_escritorio_diseno.md §14): la Bandeja ofrece el botón solo si existe el primero; quitar el teclado pone el segundo.
     readonly EventWaitHandle pedirEscritorio = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SurfaceDualVisorVM.Escritorio");
     readonly EventWaitHandle escritorioFuera = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SurfaceDualVisorVM.EscritorioFuera");
+    readonly EventWaitHandle winTabCambio = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SurfaceDualVisorVM.WinTab");   // la Bandeja cambió la casilla
     readonly System.Collections.Concurrent.BlockingCollection<ushort> estadosVm = new System.Collections.Concurrent.BlockingCollection<ushort>();
     void HiloResidente()
     {
-        var h = new WaitHandle[] { pedirMostrar, pedirOcultar, pedirEscritorio, escritorioFuera };
+        var h = new WaitHandle[] { pedirMostrar, pedirOcultar, pedirEscritorio, escritorioFuera, winTabCambio };
         while (!terminar)
         {
             int i = WaitHandle.WaitAny(h);
+            if (i == 4) { TeclasVisor.WinTab = TeclasVisor.LeerWinTab(); continue; }
             if (i >= 2) { ControlesCompartidos.PedirEscritorio(i == 2 ? "1" : "0"); continue; }   // el agente responde con lo que quedó; sin agente, al reconectar
             try { BeginInvoke((Action)(() => Cambiar(i == 0))); } catch (InvalidOperationException) { return; }   // ventana cerrada
         }
@@ -2187,7 +2193,7 @@ sealed class DosDedos
 // Cuenta atrás (dueño 3/12: decía 3 s y Android tardaba ~2 más): dos clases de espera con su propio historial (HKCU ArranqueMs_frio y
 // ArranqueMs_reanudar, los 5 últimos). Frío = Android encendiéndose: se cuenta desde que arrancó la VM (TimeOfLastStateChange de Hyper-V), no
 // desde que se abrió el Visor, que a veces abre segundos antes o después. Reanudar = la VM ya llevaba tiempo encendida (Visor reabierto con Android
-// en pausa o corriendo): desde que se abrió esta pantalla. Se espera el mayor de los 3 últimos y la cifra nunca baja de 1 s antes del primer cuadro.
+// en pausa o corriendo): desde que se abrió esta pantalla. Se espera el del medio de los 3 últimos (un arranque raro no infla la cuenta) y la cifra nunca baja de 1 s antes del primer cuadro.
 sealed class Arranque : Control
 {
     static readonly string[] frases = { Idioma.T("Iniciando Android…", "Starting Android…"), Idioma.T("Preparando el sistema…", "Preparing the system…"),
@@ -2213,12 +2219,13 @@ sealed class Arranque : Control
     }
     // Apagada o encendiéndose, o en marcha desde hace menos de 60 s con menos de 60 s encendida en total (una reanudada lleva minutos): frío.
     internal static int Tipo(int estado, double segCambio, long encendidaMs) { return estado == 3 || estado == 10 || estado == 32770 || estado == 2 && segCambio < 60 && encendidaMs < 60000 ? 1 : 2; }
-    // El mayor de los 3 últimos ("ms,ms,..." del más nuevo al más viejo); sin ninguno válido, el de respaldo.
+    // El del medio de los 3 últimos ("ms,ms,..." del más nuevo al más viejo; con 2, el mayor); sin ninguno válido, el de respaldo.
+    // Antes el mayor: un arranque raro (11 s, o 64 s con un Visor de pruebas) dejaba la cuenta alta tres arranques aunque Android tardara 7 s.
     internal static int Estimado(string historial, int respaldo)
     {
-        int m = 0, n = 0, v;
-        foreach (var x in historial.Split(',')) if (n < 3 && int.TryParse(x, out v) && v > 0 && v <= 120000) { m = Math.Max(m, v); n++; }
-        return n > 0 ? m : respaldo;
+        var l = new System.Collections.Generic.List<int>(); int v;
+        foreach (var x in historial.Split(',')) if (l.Count < 3 && int.TryParse(x, out v) && v > 0 && v <= 120000) l.Add(v);
+        l.Sort(); return l.Count > 0 ? l[l.Count / 2] : respaldo;
     }
     internal static string Anotar(string historial, int ms)
     {
@@ -2239,7 +2246,7 @@ sealed class Arranque : Control
     internal static int Autoprueba()
     {
         bool ok = Tipo(3, 0, 0) == 1 && Tipo(10, 5, 0) == 1 && Tipo(32770, 5, 0) == 1 && Tipo(2, 4, 3000) == 1 && Tipo(2, 4, 300000) == 2 && Tipo(2, 90, 30000) == 2 && Tipo(9, 1, 0) == 2
-            && Estimado("", 3000) == 3000 && Estimado("6000,9000,5000,40000", 1) == 9000 && Estimado("x,,7000", 1) == 7000 && Estimado("999999", 5) == 5
+            && Estimado("", 3000) == 3000 && Estimado("6000,9000,5000,40000", 1) == 6000 && Estimado("7000,64000,6800", 1) == 7000 && Estimado("5000,8000", 1) == 8000 && Estimado("x,,7000", 1) == 7000 && Estimado("999999", 5) == 5
             && Anotar("", 6000) == "6000" && Anotar("1,2,3,4,5", 6) == "6,1,2,3,4"
             && Quedan(6000, 0) == 6 && Quedan(6000, 1) == 6 && Quedan(6000, 5001) == 1 && Quedan(6000, 9000) == 1 && Quedan(6000, -1) == 6;
         Console.WriteLine(ok ? "cuenta OK" : "cuenta FALLA"); return ok ? 0 : 1;

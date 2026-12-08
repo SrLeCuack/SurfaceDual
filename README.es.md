@@ -67,7 +67,7 @@ Es una alternativa al Subsistema de Windows para Android (WSA), que Microsoft re
 | Tecla | Qué hace |
 |---|---|
 | Windows | Inicio; en el inicio, la ventana de todas las apps |
-| Windows + Tab | A Windows (Android se pausa); desde Windows, vuelve a Android en vez de la Vista de tareas (`HKCU\Software\SurfaceDual\WinTab` = 0 lo apaga) |
+| Windows + Tab | A Windows (Android se pausa); desde Windows, vuelve a Android en vez de la Vista de tareas (desmarca "Win + Tab cambia entre Windows y Android" en el menú del icono de la bandeja para recuperar la Vista de tareas) |
 | Copilot | El asistente de Android ("Preguntarle a Gemini") |
 | Impr Pant, Windows + Mayús + S | Captura de pantalla de Android (F8 con Fn no cambia) |
 

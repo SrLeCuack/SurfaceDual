@@ -17,9 +17,14 @@ sealed class TeclasVisor
 {
     [Flags] internal enum Que { Android = 0, Windows = 1, Inicio = 2, Gemini = 4, Mascara = 8, Nada = 16, AWindows = 32, Captura = 64, Ventana = 128, Selector = 256 }
     const uint LWin = 0x5B, RWin = 0x5C, F23 = 0x86, Tab = 0x09, S = 0x53, F4 = 0x73, Esc = 0x1B;
-    internal bool WinTab = true;   // HKCU\Software\SurfaceDual\WinTab = 0 lo apaga
+    // HKCU\Software\SurfaceDual\WinTab = 0 (casilla de la Bandeja): Win+Tab es la Vista de tareas. En memoria: los ganchos no leen el registro
+    // (Windows quita un gancho lento); el Visor lo relee cuando la Bandeja avisa (evento Local\SurfaceDualVisorVM.WinTab). Vale sin reiniciar el Visor.
+    internal static volatile bool WinTab = true;   // el Visor lo carga del registro antes de crear su ventana y sus ganchos (Main)
+    internal static bool LeerWinTab() { return ((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\SurfaceDual", "WinTab", 1) as int?) ?? 1) != 0; }
     bool tabWin;   // el Tab de un Win+Tab: su repetición y su "arriba" no son de nadie
-    internal bool TabPulsado { get { return tabWin; } set { tabWin = value; } }   // pasa entre este gancho y el de vuelta del Visor al cambiar de lado
+    // Pasa entre este gancho y el de vuelta del Visor al cambiar de lado. Al leerlo cuenta también el Tab retenido por el selector Alt+Tab (scancode 0x0F, o Tab << 20 si llegó sin scancode):
+    // Windows no lo vio bajar, así que su repetición y su "arriba" se tragan allí.
+    internal bool TabPulsado { get { return tabWin || tragadas.Contains(0x0F) || tragadas.Contains(Tab << 20); } set { tabWin = value; } }
     struct Pulsada { public uint vk; public int codigo; }
     readonly Dictionary<uint, Pulsada> enAndroid = new Dictionary<uint, Pulsada>();   // tecla física -> con qué VK bajó y su código de Linux
     int wins;   // 1 = izquierda, 2 = derecha
@@ -85,7 +90,7 @@ sealed class TeclasVisor
             recorte = otra = true;
             return nueva ? Que.Nada | Que.Captura | Que.Mascara : Que.Nada;
         }
-        if (vk == Tab && WinTab && (wins != 0 && !yaAbajo || tabWin))
+        if (vk == Tab && (wins != 0 && !yaAbajo && WinTab || tabWin))
         {
             bool nueva = !tabWin;
             tabWin = otra = true;
@@ -122,7 +127,7 @@ sealed class TeclasVisor
         Func<TeclasVisor, uint, bool, bool, bool, Que> p = (t, vk, abajo, ya, w) => { k = (int)vk; return t.Paso(vk, vk, abajo, ref k, ya, w, w); };
         Action<Que, Que> es = (a, b) => { n++; if (a != b) { ok = false; Console.WriteLine("teclas: paso " + n + " da " + a + ", se esperaba " + b); } };
         const Que W = Que.Windows, A = Que.Android, Ini = Que.Windows | Que.Inicio | Que.Mascara, Gem = Que.Nada | Que.Gemini | Que.Mascara;
-        var v = new TeclasVisor();
+        var v = new TeclasVisor(); WinTab = true;   // la autoprueba no depende del ajuste de este equipo
         es(p(v, LWin, true, false, false), W); es(p(v, LWin, false, true, true), Ini);                                                     // sola
         es(p(v, RWin, true, false, false), W); es(p(v, RWin, false, true, true), Ini);                                                     // la derecha también
         es(p(v, LWin, true, false, false), W); es(p(v, LWin, true, true, true), W); es(p(v, LWin, false, true, true), Ini);                // mantenida (repetición)
@@ -156,7 +161,7 @@ sealed class TeclasVisor
         es(p(v, LWin, true, false, false), W); es(p(v, Tab, true, false, true), Que.Nada | Que.Mascara | Que.AWindows);                     // Win+Tab: a Windows
         es(p(v, Tab, true, false, true), Que.Nada); es(p(v, Tab, false, false, true), Que.Nada); es(p(v, LWin, false, true, true), W);    // repetición y "arriba" tragados; Win no es sola
         v.TabPulsado = true; es(p(v, Tab, true, false, true), Que.Nada); es(p(v, Tab, false, false, true), Que.Nada); ok &= !v.TabPulsado;   // llegó de Windows con el Tab de Win+Tab puesto: ni rebota ni queda
-        v.WinTab = false; es(p(v, LWin, true, false, false), W); es(p(v, Tab, true, false, true), W); es(p(v, Tab, false, true, true), W); es(p(v, LWin, false, true, true), W); v.WinTab = true;   // apagado: Vista de tareas
+        WinTab = false; es(p(v, LWin, true, false, false), W); es(p(v, Tab, true, false, true), W); es(p(v, Tab, false, true, true), W); es(p(v, LWin, false, true, true), W); WinTab = true;   // apagado: Vista de tareas
         k = 71; es(v.Paso(0x67, 0x47, true, ref k, false, false, false), A); k = 999; es(v.Paso(0x24, 0x47, false, ref k, false, false, false), A); ok &= k == 71;   // 7 del numérico: cambia de VK, se suelta el mismo código
         k = 28; es(v.Paso(0x0D, 0x1C, true, ref k, false, false, false), A); k = 96; es(v.Paso(0x0D, 0x1001C, true, ref k, false, false, false), A);     // las dos Intro a la vez
         es(v.Paso(0x0D, 0x1001C, false, ref k, false, false, false), A); ok &= k == 96; es(v.Paso(0x0D, 0x1C, false, ref k, false, false, false), A); ok &= k == 28;
